@@ -7,7 +7,7 @@ knowing the concrete implementation class.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from mip_providers.base import MailAuthProvider, MailSyncProvider, MailWebhookProvider
@@ -72,7 +72,7 @@ class ProviderRegistry:
         cls = self._sync_providers.get(provider_type)
         if cls is None:
             raise ProviderNotFoundError(provider_type)
-        return cls(**kwargs)  # type: ignore[return-value]
+        return cast("MailSyncProvider", cls(**kwargs))
 
     def get_auth_provider(
         self,
@@ -83,7 +83,7 @@ class ProviderRegistry:
         cls = self._auth_providers.get(provider_type)
         if cls is None:
             raise ProviderNotFoundError(provider_type)
-        return cls(**kwargs)  # type: ignore[return-value]
+        return cast("MailAuthProvider", cls(**kwargs))
 
     def get_webhook_provider(
         self,
@@ -94,7 +94,7 @@ class ProviderRegistry:
         cls = self._webhook_providers.get(provider_type)
         if cls is None:
             raise ProviderNotFoundError(provider_type)
-        return cls(**kwargs)  # type: ignore[return-value]
+        return cast("MailWebhookProvider", cls(**kwargs))
 
     @property
     def registered_types(self) -> list[str]:

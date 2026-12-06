@@ -33,7 +33,7 @@ they are already structured and already bound, not in metric labels.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from prometheus_client import REGISTRY, Counter, Gauge, generate_latest
 
@@ -68,7 +68,7 @@ def _counter(name: str, documentation: str) -> Counter:
         existing = REGISTRY._names_to_collectors.get(name)
         if existing is None:  # pragma: no cover - defensive
             raise
-        return existing  # type: ignore[no-any-return]
+        return cast("Counter", existing)
 
 
 SYNC_SUCCESS_COUNTER = _counter(

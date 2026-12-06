@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -10,7 +11,6 @@ import pytest
 from fastapi import Request
 from starlette.responses import Response
 
-from app.auth.exceptions import AuthenticationError, TokenInvalidError
 from app.auth.middleware import AuthenticationMiddleware
 from app.auth.policy import PolicyEngine
 from app.auth.tokens import TokenService
@@ -114,11 +114,14 @@ class TestTokenLeakage:
         raw_token = "eyJhbGciOiJIUzI1NiJ9.raw.token.here"  # noqa: S105
         request = _make_request({"Authorization": f"Bearer {raw_token}"})
         call_next = AsyncMock()
-        with (
-            patch("app.auth.middleware.dependencies.get_session_factory", return_value=MagicMock()),
-            pytest.raises(TokenInvalidError),
+        with patch(
+            "app.auth.middleware.dependencies.get_session_factory", return_value=MagicMock()
         ):
-            await middleware.dispatch(request, call_next)
+            response = await middleware.dispatch(request, call_next)
+        assert response.status_code == 401
+        payload = json.loads(response.body)
+        assert payload["error"]["code"] == "TOKEN_INVALID"
+        assert raw_token.encode() not in response.body
 
     async def test_no_token_leakage_in_logs(
         self,
@@ -128,11 +131,11 @@ class TestTokenLeakage:
         raw_token = "eyJhbGciOiJIUzI1NiJ9.raw.token.here"  # noqa: S105
         request = _make_request({"Authorization": f"Bearer {raw_token}"})
         call_next = AsyncMock()
-        with (
-            patch("app.auth.middleware.dependencies.get_session_factory", return_value=MagicMock()),
-            pytest.raises(TokenInvalidError),
+        with patch(
+            "app.auth.middleware.dependencies.get_session_factory", return_value=MagicMock()
         ):
-            await middleware.dispatch(request, call_next)
+            response = await middleware.dispatch(request, call_next)
+        assert response.status_code == 401
         captured = capsys.readouterr()
         assert raw_token not in captured.out
         assert raw_token not in captured.err
@@ -165,14 +168,15 @@ class TestJtiPresenceOnly:
         mock_session.rollback = AsyncMock()
         mock_factory = _make_mock_factory(mock_session)
 
-        with (
-            patch(
-                "app.auth.middleware.dependencies.get_session_factory",
-                return_value=mock_factory,
-            ),
-            pytest.raises(TokenInvalidError, match="Session not found"),
+        with patch(
+            "app.auth.middleware.dependencies.get_session_factory",
+            return_value=mock_factory,
         ):
-            await middleware.dispatch(request, call_next)
+            response = await middleware.dispatch(request, call_next)
+        assert response.status_code == 401
+        payload = json.loads(response.body)
+        assert payload["error"]["code"] == "TOKEN_INVALID"
+        assert "Session not found" in payload["error"]["message"]
 
 
 class TestDefaultDeny:
@@ -184,11 +188,13 @@ class TestDefaultDeny:
     ) -> None:
         request = _make_request({}, path="/unknown/deep/path")
         call_next = AsyncMock()
-        with (
-            patch("app.auth.middleware.dependencies.get_session_factory", return_value=MagicMock()),
-            pytest.raises(AuthenticationError),
+        with patch(
+            "app.auth.middleware.dependencies.get_session_factory", return_value=MagicMock()
         ):
-            await middleware.dispatch(request, call_next)
+            response = await middleware.dispatch(request, call_next)
+        assert response.status_code == 401
+        payload = json.loads(response.body)
+        assert payload["error"]["code"] == "AUTHENTICATION_FAILED"
         call_next.assert_not_called()
 
 
@@ -229,8 +235,9 @@ class TestMalformedClaims:
         request = _make_request({"Authorization": f"Bearer {token}"})
         call_next = AsyncMock()
 
-        with (
-            patch("app.auth.middleware.dependencies.get_session_factory", return_value=MagicMock()),
-            pytest.raises(TokenInvalidError),
+        with patch(
+            "app.auth.middleware.dependencies.get_session_factory", return_value=MagicMock()
         ):
-            await middleware.dispatch(request, call_next)
+            response = await middleware.dispatch(request, call_next)
+        assert response.status_code == 401
+        assert json.loads(response.body)["error"]["code"] == "TOKEN_INVALID"

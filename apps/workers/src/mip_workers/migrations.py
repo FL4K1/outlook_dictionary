@@ -27,6 +27,12 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    from alembic.config import Config
 
 #: Async SQLAlchemy driver required by ``alembic/env.py``, which builds its
 #: engine with ``async_engine_from_config``.
@@ -37,7 +43,7 @@ class MigrationConfigurationError(RuntimeError):
     """Raised when the migration environment is not correctly configured."""
 
 
-def resolve_alembic_dir(environ: dict[str, str] | None = None) -> Path:
+def resolve_alembic_dir(environ: Mapping[str, str] | None = None) -> Path:
     """Locate the Alembic script directory.
 
     Resolution order:
@@ -77,7 +83,7 @@ def resolve_alembic_dir(environ: dict[str, str] | None = None) -> Path:
     raise MigrationConfigurationError(msg)
 
 
-def resolve_database_url(environ: dict[str, str] | None = None) -> str:
+def resolve_database_url(environ: Mapping[str, str] | None = None) -> str:
     """Return the async database URL for migrations.
 
     Resolution order:
@@ -133,8 +139,8 @@ def resolve_database_url(environ: dict[str, str] | None = None) -> str:
 def build_alembic_config(
     database_url: str | None = None,
     script_location: Path | None = None,
-    environ: dict[str, str] | None = None,
-) -> object:
+    environ: Mapping[str, str] | None = None,
+) -> Config:
     """Build an Alembic ``Config`` wired to the resolved URL and script dir.
 
     A programmatic ``Config`` leaves ``config_file_name`` as ``None``, which makes

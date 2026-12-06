@@ -6,9 +6,9 @@ import base64
 import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
-from jose import jwt
 
 from app.common.config import Settings
 from mip_providers.identity.entra import EntraIdentityProviderAuth

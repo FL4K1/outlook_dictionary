@@ -6,7 +6,7 @@ All specific repositories should inherit from BaseRepository.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from sqlalchemy import delete, select, update
 
@@ -16,7 +16,15 @@ if TYPE_CHECKING:
     import uuid
     from collections.abc import Sequence
 
+    from sqlalchemy.engine import CursorResult, Result
     from sqlalchemy.ext.asyncio import AsyncSession
+
+
+def _affected_rows(result: Result[Any]) -> int:
+    """Extract rowcount from an executed DML Result safely for strict typing."""
+    rowcount = cast("CursorResult[Any]", result).rowcount
+    return int(rowcount) if rowcount is not None else 0
+
 
 ModelType = TypeVar("ModelType", bound=Base)
 
@@ -64,4 +72,4 @@ class BaseRepository[ModelType]:
         stmt = delete(self.model).where(self.model.id == id_val)  # type: ignore[attr-defined]
         result = await self.session.execute(stmt)
         await self.session.flush()
-        return result.rowcount > 0  # type: ignore[attr-defined]
+        return _affected_rows(result) > 0

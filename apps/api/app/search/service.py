@@ -94,10 +94,12 @@ class SearchService:
                     "query": query_text,
                     "fields": [
                         "subject^2",
-                        "sender^1.5",
+                        "sender.name^1.5",
+                        "sender_email^1.5",
                         "participants.name",
                         "participants.email",
-                        "body",
+                        "body_preview",
+                        "body.content",
                     ],
                     "type": "best_fields",
                 }

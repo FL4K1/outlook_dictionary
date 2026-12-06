@@ -5,8 +5,6 @@ Starts the ARQ worker runtime using WorkerSettings.
 
 from __future__ import annotations
 
-import sys
-
 from arq.worker import run_worker
 
 from mip_workers.worker import WorkerSettings
@@ -18,4 +16,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

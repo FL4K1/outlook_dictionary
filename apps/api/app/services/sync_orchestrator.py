@@ -307,7 +307,7 @@ class SyncOrchestrator:
                         retry_after=retry_after_val,
                     )
                 except ProviderError as err:
-                    if getattr(err, "status_code", None) and err.status_code >= 500:
+                    if err.status_code is not None and err.status_code >= 500:
                         retry_after_val = getattr(err, "retry_after", None) or 5
                         logger.warning(
                             "Provider 5xx error (%d) syncing folder %s: %s",

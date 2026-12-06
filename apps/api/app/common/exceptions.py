@@ -127,7 +127,13 @@ def _build_error_response(
     details: dict[str, Any] | None = None,
 ) -> JSONResponse:
     """Build a consistent JSON error response."""
-    request_id = getattr(request.state, "request_id", None)
+    raw_request_id = getattr(request.state, "request_id", None)
+    if isinstance(raw_request_id, str):
+        request_id: str | None = raw_request_id
+    else:
+        headers = getattr(request, "headers", None)
+        header_val = headers.get("X-Request-ID") if headers is not None else None
+        request_id = header_val if isinstance(header_val, str) else None
     body = ErrorResponse(
         error=ErrorDetail(
             code=error_code,
@@ -187,4 +193,4 @@ def register_exception_handlers(app: FastAPI) -> None:
     """Register all exception handlers on the FastAPI application."""
     app.add_exception_handler(AppError, app_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, validation_error_handler)  # type: ignore[arg-type]
-    app.add_exception_handler(Exception, unhandled_error_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(Exception, unhandled_error_handler)

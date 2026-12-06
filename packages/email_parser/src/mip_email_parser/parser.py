@@ -127,7 +127,7 @@ def _parse_date(raw: str | None) -> datetime | None:
     return parsed
 
 
-def _get_text_payload(part: email.message.Message) -> str:  # type: ignore[type-arg]
+def _get_text_payload(part: email.message.Message) -> str:
     """Safely extract text content from a MIME part."""
     payload = part.get_payload(decode=True)
     if payload is None:
@@ -141,7 +141,7 @@ def _get_text_payload(part: email.message.Message) -> str:  # type: ignore[type-
         return payload.decode("utf-8", errors="replace")
 
 
-def _extract_attachment(part: email.message.Message) -> ParsedAttachment:  # type: ignore[type-arg]
+def _extract_attachment(part: email.message.Message) -> ParsedAttachment:
     """Extract an attachment from a MIME part."""
     filename = part.get_filename() or "unnamed_attachment"
     content_type = part.get_content_type()

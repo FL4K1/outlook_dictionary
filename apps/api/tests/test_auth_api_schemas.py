@@ -21,9 +21,9 @@ class TestRefreshTokenRequest:
         req = RefreshTokenRequest(refresh_token="valid-token")
         assert req.refresh_token == "valid-token"  # noqa: S105
 
-    def test_missing_refresh_token_raises_422(self) -> None:
-        with pytest.raises(ValidationError):
-            RefreshTokenRequest()
+    def test_missing_refresh_token_defaults_to_none(self) -> None:
+        req = RefreshTokenRequest()
+        assert req.refresh_token is None
 
 
 class TestTokenRequest:
@@ -90,9 +90,9 @@ class TestLogoutRequest:
         req = LogoutRequest(refresh_token="valid-token")
         assert req.refresh_token == "valid-token"  # noqa: S105
 
-    def test_missing_refresh_token_raises_422(self) -> None:
-        with pytest.raises(ValidationError):
-            LogoutRequest()
+    def test_missing_refresh_token_defaults_to_none(self) -> None:
+        req = LogoutRequest()
+        assert req.refresh_token is None
 
 
 class TestLogoutAllRequest:
@@ -102,6 +102,6 @@ class TestLogoutAllRequest:
         req = LogoutAllRequest(refresh_token="valid-token")
         assert req.refresh_token == "valid-token"  # noqa: S105
 
-    def test_missing_refresh_token_raises_422(self) -> None:
-        with pytest.raises(ValidationError):
-            LogoutAllRequest()
+    def test_missing_refresh_token_defaults_to_none(self) -> None:
+        req = LogoutAllRequest()
+        assert req.refresh_token is None

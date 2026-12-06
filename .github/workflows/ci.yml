@@ -26,7 +26,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install ruff
-        run: pip install "ruff==0.8.0"
+        run: pip install "ruff==0.17.6"
 
       - name: Ruff check
         run: ruff check .
@@ -53,6 +53,7 @@ jobs:
           pip install -e "packages/ai"
           pip install -e "packages/email_parser"
           pip install -e "apps/api[dev]"
+          pip install -e "apps/workers"
           pip install mypy types-redis
 
       # PR-3.3: mip_workers added to the type-check surface. The worker imports
@@ -63,7 +64,34 @@ jobs:
           mypy -p mip_models -p mip_providers -p mip_ai -p mip_email_parser -p app \
             --config-file pyproject.toml
           mypy -p mip_workers --config-file pyproject.toml
-        continue-on-error: true  # Strict mode still has outstanding warnings
+
+  frontend:
+    name: Frontend (Next.js)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: TypeScript check
+        run: npx tsc --noEmit
+
+      - name: Production build
+        run: npm run build
 
   test:
     name: Tests
@@ -264,4 +292,3 @@ jobs:
 
       - name: Dependency vulnerability scan
         run: pip-audit
-        continue-on-error: true  # Advisory only initially

@@ -10,8 +10,15 @@ import time
 from typing import Any
 
 import httpx
-from jose import jwt
-from jose.exceptions import ExpiredSignatureError, JWTClaimsError, JWTError
+import jwt
+from jwt import InvalidTokenError, PyJWK
+from jwt.exceptions import (
+    ExpiredSignatureError,
+    ImmatureSignatureError,
+    InvalidAudienceError,
+    InvalidIssuerError,
+    MissingRequiredClaimError,
+)
 from pydantic import BaseModel
 
 from app.common.config import Settings, get_settings
@@ -59,7 +66,7 @@ class JWKSClient:
     async def get_keys(self) -> list[JWKKey]:
         """Return cached JWKS keys, re-fetching if expired."""
         if self._cache is None or self._cache.is_expired():
-            await self._fetch_jwks()
+            return (await self._fetch_jwks()).keys
         return self._cache.keys
 
     async def get_key_by_kid(self, kid: str) -> JWKKey | None:
@@ -70,7 +77,7 @@ class JWKSClient:
                 return key
         return None
 
-    async def _fetch_jwks(self) -> None:
+    async def _fetch_jwks(self) -> CachedJWKS:
         """Fetch JWKS from the Entra ID discovery endpoint."""
         jwks_url = self._settings.entra_jwks_endpoint
         if not jwks_url:
@@ -86,8 +93,10 @@ class JWKSClient:
         for key_data in data.get("keys", []):
             keys.append(JWKKey(**key_data))
 
-        self._cache = CachedJWKS(keys=keys, fetched_at=time.time())
+        cache = CachedJWKS(keys=keys, fetched_at=time.time())
+        self._cache = cache
         logger.info("jwks_fetched", key_count=len(keys))
+        return cache
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -128,7 +137,7 @@ class EntraTokenValidator:
 
         try:
             unverified_header = jwt.get_unverified_header(id_token)
-        except JWTError as exc:
+        except InvalidTokenError as exc:
             msg = f"Failed to parse ID token header: {exc}"
             raise ValueError(msg) from exc
 
@@ -161,24 +170,52 @@ class EntraTokenValidator:
         expected_tid = self._settings.entra_tenant_id
         clock_skew = self._settings.entra_clock_skew_seconds
 
+        is_multi_tenant = bool(
+            expected_tid and expected_tid.lower() in {"common", "consumers", "organizations"}
+        )
+        if is_multi_tenant:
+            try:
+                unverified_claims = jwt.decode(
+                    id_token,
+                    options={"verify_signature": False},
+                )
+            except InvalidTokenError as exc:
+                msg = f"Failed to parse ID token claims: {exc}"
+                raise ValueError(msg) from exc
+            token_tid = unverified_claims.get("tid")
+            if isinstance(token_tid, str) and token_tid:
+                expected_issuer = f"https://login.microsoftonline.com/{token_tid}/v2.0"
+
         try:
-            payload = jwt.decode(
+            decoded: dict[str, Any] = jwt.decode(
                 id_token,
                 public_key,
                 algorithms=["RS256"],
                 audience=expected_audience,
                 issuer=expected_issuer,
-                options={"leeway": clock_skew},
+                leeway=clock_skew,
             )
-        except JWTClaimsError as exc:
-            msg = f"ID token claims invalid: {exc}"
-            raise ValueError(msg) from exc
         except ExpiredSignatureError as exc:
             msg = f"ID token expired: {exc}"
             raise ValueError(msg) from exc
-        except JWTError as exc:
+        except ImmatureSignatureError as exc:
+            if "iat" in str(exc):
+                msg = f"ID token iat is materially in the future: {exc}"
+            else:
+                msg = f"ID token claims invalid: {exc}"
+            raise ValueError(msg) from exc
+        except (
+            InvalidAudienceError,
+            InvalidIssuerError,
+            MissingRequiredClaimError,
+        ) as exc:
+            msg = f"ID token claims invalid: {exc}"
+            raise ValueError(msg) from exc
+        except InvalidTokenError as exc:
             msg = f"ID token validation failed: {exc}"
             raise ValueError(msg) from exc
+
+        payload: dict[str, Any] = dict(decoded)
 
         token_nonce = payload.get("nonce")
         if not token_nonce or token_nonce != nonce:
@@ -186,7 +223,7 @@ class EntraTokenValidator:
             raise ValueError(msg)
 
         token_tid = payload.get("tid")
-        if expected_tid and token_tid != expected_tid:
+        if not is_multi_tenant and expected_tid and token_tid != expected_tid:
             msg = f"ID token tid mismatch: expected {expected_tid}, got {token_tid}."
             raise ValueError(msg)
 
@@ -203,15 +240,16 @@ class EntraTokenValidator:
 
         return payload
 
-    def _build_public_key(self, jwk_key: JWKKey) -> dict[str, Any]:
-        """Build a public key dict from JWK material for jose verification."""
+    def _build_public_key(self, jwk_key: JWKKey) -> Any:
+        """Build a cryptographic public key from JWK material for PyJWT verification."""
         if jwk_key.kty == "RSA":
-            return {
+            jwk_dict = {
                 "kty": "RSA",
                 "kid": jwk_key.kid,
                 "n": jwk_key.n,
                 "e": jwk_key.e,
             }
+            return PyJWK.from_dict(jwk_dict).key
         msg = f"Unsupported key type: {jwk_key.kty}. Only RSA is accepted."
         raise ValueError(msg)
 
