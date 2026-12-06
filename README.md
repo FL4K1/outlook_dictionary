@@ -139,9 +139,8 @@ Every layer in this repository is checked by static analysis, dependency auditin
   - Migrated Entra JWKS/JWT validation off `python-jose` / `ecdsa` onto `PyJWT[crypto]>=2.15.0`, upgraded `litellm>=1.103.1` and `certifi>=2026.10.18`.
   - `pip-audit` reports **No known vulnerabilities found**.
 - **Automated Tests & Browser Verification**:
-  - `apps/api/tests` (unit & security suites excluding live PostgreSQL/ES integration): **331 passed**.
-  - Worker unit/packaging/sync reliability tests + shared `mip_ai` / `tests/unit` suites: **274 passed** locally without external containers.
-  - Full-stack PostgreSQL, Redis, Elasticsearch, and Docker image build/smoke gates execute in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+  - **GitHub Actions Full CI Suite**: **772 passed** across API, worker, model, provider, AI, and integration suites (**7 deferred PR-1.2.3 skips** in `test_middleware_integration.py` and `test_repositories.py`); **267 release-critical** container-backed worker, sync, and search tests execute with **0 skips**, alongside Docker API/worker image build validation.
+  - **Local Unit & Security Suites**: **331 passed** in `apps/api/tests` (excluding container integration files) and **274 passed** across worker sync/discovery/outbox/packaging, `mip_ai`, and monorepo `tests/unit` suites.
   - Browser verification run against the live Next.js + FastAPI servers exercised unauthenticated landing, Sign-In Portal, demo session cookie issuance & `/auth/refresh` rotation, Connected Mail Accounts with Discovery Status badges, `POST /mail/accounts/{id}/sync` (`202 Accepted`), hybrid search result rendering, Sign Out revocation (`204 No Content`), and OpenAPI `/docs`.
 
 > **Environment Note**: Live Microsoft Entra ID OAuth redirects, cross-site production cookie attributes (`Secure`), and full Postgres/Redis/Elasticsearch container integration paths require live cloud/container infrastructure configured via `.env`.
