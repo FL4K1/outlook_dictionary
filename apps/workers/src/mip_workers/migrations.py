@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from alembic.config import Config
+    from sqlalchemy.engine import Connection
 
 #: Async SQLAlchemy driver required by ``alembic/env.py``, which builds its
 #: engine with ``async_engine_from_config``.
@@ -184,21 +185,27 @@ def current_revision(
     script_location: Path | None = None,
 ) -> str | None:
     """Return the currently applied revision, or ``None`` on a fresh database."""
+    import asyncio
+
     from alembic.runtime.migration import MigrationContext
-    from sqlalchemy import create_engine
+    from sqlalchemy.ext.asyncio import create_async_engine
 
     config = build_alembic_config(database_url, script_location)
-    sync_url = config.get_main_option("sqlalchemy.url")
-    if sync_url and f"+{_ASYNC_DRIVER}://" in sync_url:
-        sync_url = sync_url.replace(f"+{_ASYNC_DRIVER}://", "://", 1)
+    async_url = config.get_main_option("sqlalchemy.url") or ""
 
-    engine = create_engine(sync_url or "")
-    try:
-        with engine.connect() as connection:
-            context = MigrationContext.configure(connection)
-            return context.get_current_revision()
-    finally:
-        engine.dispose()
+    def _read_revision(sync_conn: Connection) -> str | None:
+        context = MigrationContext.configure(sync_conn)
+        return context.get_current_revision()
+
+    async def _fetch() -> str | None:
+        engine = create_async_engine(async_url)
+        try:
+            async with engine.connect() as connection:
+                return await connection.run_sync(_read_revision)
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(_fetch())
 
 
 def _available_revisions(script_location: Path | None = None) -> list[str]:
