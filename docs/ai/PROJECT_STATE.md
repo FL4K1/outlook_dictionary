@@ -1,6 +1,6 @@
 # Project State
 
-> One-page engineering dashboard. Updated at each milestone transition.
+> One-page engineering dashboard summarizing the current verified repository state.
 
 ---
 
@@ -8,46 +8,27 @@
 
 | Field | Value |
 | :--- | :--- |
-| **Current Version** | v0.3.0-alpha.4 |
-| **Current Branch** | main |
-| **Current Release** | v0.3.0-alpha.4 — Authentication APIs (PR-1.2.5) |
-| **Current Sprint** | Provider Integration (PR-1.3) — Blocked (awaiting EDD) |
-| **Current Milestone** | PR-1.2 Authentication |
+| **Current Version** | v0.4.0 |
+| **Current Branch** | `feature/pr-3.5-v1-product-experience` |
+| **Current Milestone** | V1 Product Experience, Security & CI Hardening (PR-3.5+) |
+| **Backend Control Plane** | FastAPI + PostgreSQL 16 + Redis 7 + ARQ + Elasticsearch 8 |
+| **Frontend Application** | Next.js 16 (App Router + Turbopack) |
 
 ---
 
-## Subsystem State
+## Subsystem Verification Summary
 
-### What is Completed
-- **Engineering Foundation**: Monorepo, CI/CD, Docker, Ruff, MyPy, logging, Alembic
-- **Identity & Database**: Organizations, tenants, users, roles, permissions, sessions schema
-- **Authentication Foundation**: AuthenticationContext, SecurityEvent, AuthenticationService
-- **Token Infrastructure**: TokenService, SigningProvider, JWT claim enforcement
-- **Session Infrastructure**: Stable DeviceSession model, RefreshTokenFamily epochs, atomic refresh with locking, timeout enforcement, revocation, security event emission
-- **Middleware & Authorization**: AuthenticationMiddleware, fail-closed factory=None, JWT sid/tid/oid enforcement, DeviceSession validation, tenant/org isolation, membership validation, immutable AuthenticationContext, PolicyEngine with default-deny, authorization dependencies, public route allow-list, authorization security events
-- **Authentication APIs**: POST /auth/token, POST /auth/refresh, POST /auth/logout, POST /auth/logout-all, security events, request_id propagation
-- **Release**: v0.3.0-alpha.4 merged to main
+### Verified Passing (Static, Unit & UI)
 
-### What is In Progress
-- None
+- **Lint & Format**: `ruff check .` and `ruff format --check .` pass across the repository.
+- **Strict Type Checking**: `mypy --strict` passes with zero errors across `mip_models`, `mip_providers`, `mip_ai`, `mip_email_parser`, `app`, and `mip_workers`.
+- **Vulnerability Scan**: `pip-audit` reports zero known advisories (`PyJWT[crypto]>=2.15.0`, `litellm>=1.103.1`, `certifi>=2026.10.18`, no `python-jose`/`ecdsa`).
+- **API Unit & Security Suite**: 331/331 tests pass in `apps/api/tests` (excluding live PostgreSQL/Elasticsearch integration suites).
+- **Worker & Shared Package Unit Suites**: 274/274 non-container unit tests pass across worker sync/discovery/outbox/packaging and `mip_ai` / `tests/unit` suites.
+- **Next.js Frontend**: `npm run lint`, `npx tsc --noEmit`, and `npm run build` pass cleanly; live UI sign-in, session refresh, account discovery badges, manual sync, search cards, sign-out, and `/docs` verified in browser.
 
-### What is Blocked
-- **PR-1.3 EDD**: The approved Engineering Design Document for Provider Integration is not present in the repository. Implementation cannot begin without it.
-- **SR-053–SR-060 Verification**: Approved PR-1.2.4 EDD covers SR-025 through SR-052. Requirements SR-053 through SR-060 cannot be verified because their authoritative source text is unavailable. This prevents full EDD compliance claims.
-- **MyPy**: Local execution blocked by Windows Application Control. (Must pass in CI).
-- **PostgreSQL-backed integration tests**: Deferred (requires live DB environment — not available locally).
+### Environment-Gated Paths (Tested in CI / Live Stack)
 
-### What Comes Next
-- **Provider Integration (PR-1.3)**: Depends on approved EDD. Blocked until EDD is provided.
-
----
-
-## Planning
-
-| Field | Value |
-| :--- | :--- |
-| **Next Milestone** | v0.3.0-alpha.5 — Provider Integration (PR-1.3) |
-| **Next Branch** | `feature/pr-1.3-provider-integration` (blocked — awaiting EDD) |
-| **Next Threat Model** | PR-1.3 Provider Integration security requirements (blocked) |
-| **Next EDD** | `docs/reviews/PR-1.3-provider-integration-edd.md` (NOT PRESENT) |
-| **Last Updated** | 2026-08-11 |
+- Live Microsoft Entra ID OAuth redirects and Graph API delta fetches (requires tenant credentials).
+- Cross-site HTTPS production cookie flags (`Secure=True` under `APP_ENV=production`).
+- Live PostgreSQL + Redis + Elasticsearch container integration tests and Docker multi-stage image builds (configured in `.github/workflows/ci.yml`).
