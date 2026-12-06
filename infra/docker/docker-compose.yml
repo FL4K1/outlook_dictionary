@@ -34,6 +34,9 @@ x-mip-shared-env: &mip-shared-env
   EMBEDDING_DIMENSION: ${EMBEDDING_DIMENSION:-1536}
   EMBEDDING_MODEL: ${EMBEDDING_MODEL:-mock-embedding-v1}
 
+  # PR-3.5: Metrics bearer token for API and worker scraping
+  METRICS_BEARER_TOKEN: ${METRICS_BEARER_TOKEN:-dev-metrics-token-change-in-production}
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -179,8 +182,26 @@ services:
         condition: service_healthy
       elasticsearch:
         condition: service_healthy
-    # No `ports:` -- the worker has no HTTP listener. Liveness is asserted by
-    # the image HEALTHCHECK against the ARQ heartbeat key in Redis.
+    # Worker metrics HTTP listener binds strictly on internal port 9091
+    expose:
+      - "9091"
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ${METRICS_SECRET_FILE:-./prometheus/metrics_secret_file}:/etc/prometheus/metrics_secret_file:ro
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    depends_on:
+      api:
+        condition: service_healthy
+      worker:
+        condition: service_started
     restart: unless-stopped
 
 volumes:

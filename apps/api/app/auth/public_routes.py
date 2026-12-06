@@ -18,10 +18,13 @@ PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/auth/logout"),
         ("POST", "/auth/logout-all"),
         ("GET", "/auth/entra"),
+        ("GET", "/auth/callback/entra"),
         ("POST", "/auth/callback/entra"),
+        ("GET", "/auth/dev-session"),
         ("GET", "/docs"),
         ("GET", "/redoc"),
         ("GET", "/openapi.json"),
+        ("GET", "/metrics"),
     }
 )
 

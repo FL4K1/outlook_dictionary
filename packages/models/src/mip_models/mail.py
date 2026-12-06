@@ -93,6 +93,12 @@ class MailAccount(Base, IdentityMixin, TimestampMixin, SoftDeleteMixin):
             "tenant_id",
             name="uq_mail_accounts_id_tenant_id",
         ),
+        Index(
+            "idx_mail_accounts_discovery_pending",
+            "next_discovery_attempt_at",
+            "connected_at",
+            postgresql_where=text("status = 'active' AND discovery_completed_at IS NULL"),
+        ),
     )
 
     tenant_id: Mapped[uuid.UUID] = mapped_column(
@@ -178,6 +184,45 @@ class MailAccount(Base, IdentityMixin, TimestampMixin, SoftDeleteMixin):
     )
 
     refresh_lease_version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        server_default="1",
+        default=1,
+    )
+
+    discovery_completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=None,
+    )
+
+    discovery_attempt_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        server_default="0",
+        default=0,
+    )
+
+    next_discovery_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        default=datetime.now,
+    )
+
+    discovery_locked_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        nullable=True,
+        default=None,
+    )
+
+    discovery_locked_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=None,
+    )
+
+    discovery_lease_version: Mapped[int] = mapped_column(
         Integer,
         nullable=False,
         server_default="1",

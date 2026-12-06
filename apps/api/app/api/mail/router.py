@@ -43,9 +43,11 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/mail", tags=["mail"])
 
 
-def get_encryption_service() -> EncryptionService:
+def get_encryption_service(
+    settings: Settings = Depends(get_settings),
+) -> EncryptionService:
     """Dependency for EncryptionService."""
-    return EncryptionService()
+    return EncryptionService(dek=settings.encryption_dek or None)
 
 
 def get_mail_service(

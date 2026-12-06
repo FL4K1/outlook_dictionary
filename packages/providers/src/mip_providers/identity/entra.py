@@ -135,6 +135,8 @@ class EntraIdentityProviderAuth:
             "redirect_uri": self._settings.entra_redirect_uri,
             **kwargs,
         }
+        if self._settings.entra_client_secret and kwargs.get("grant_type") == "authorization_code":
+            data["client_secret"] = self._settings.entra_client_secret
 
         timeout = httpx.Timeout(connect=5.0, read=15.0, write=5.0, pool=5.0)
         async with httpx.AsyncClient(timeout=timeout) as client:
@@ -143,8 +145,17 @@ class EntraIdentityProviderAuth:
                 data=data,
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
             )
+            if response.is_error:
+                from app.common.logging import get_logger
+
+                get_logger(__name__).error(
+                    "entra_token_endpoint_error",
+                    status_code=response.status_code,
+                    response_text=response.text,
+                )
             response.raise_for_status()
-            return response.json()
+            payload: dict[str, Any] = response.json()
+            return payload
 
     @staticmethod
     def _compute_expiry(seconds: int) -> datetime:

@@ -1,3 +1,7 @@
+"use client";
+
+import { API_BASE_URL } from "@/lib/api-client";
+
 export default function LoginPage() {
   return (
     <div className="flex min-h-screen flex-col items-center justify-center bg-neutral-50 py-12 sm:px-6 lg:px-8">
@@ -16,15 +20,23 @@ export default function LoginPage() {
       <div className="mt-8 sm:mx-auto sm:w-full sm:max-w-md">
         <div className="bg-white px-4 py-8 shadow sm:rounded-lg sm:px-10">
           <div className="space-y-6">
-            <button
-              type="button"
+            <a
+              href={`${API_BASE_URL}/auth/entra`}
               className="flex w-full items-center justify-center rounded-md border border-neutral-300 bg-white px-4 py-2 text-sm font-medium text-neutral-700 shadow-sm hover:bg-neutral-50 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
             >
               <svg className="mr-2 h-5 w-5" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M11.4 24H0V12.6h11.4V24zM24 24H12.6V12.6H24V24zM11.4 11.4H0V0h11.4v11.4zM24 11.4H12.6V0H24v11.4z" />
               </svg>
               Sign in with Microsoft 365
-            </button>
+            </a>
+
+            <a
+              href={`${API_BASE_URL}/auth/dev-session`}
+              id="dev-demo-signin-btn"
+              className="flex w-full items-center justify-center rounded-md border border-dashed border-blue-400 bg-blue-50 px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-100"
+            >
+              Demo Preview Sign-In (Direct Access)
+            </a>
             
             <button
               type="button"

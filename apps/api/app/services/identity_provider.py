@@ -252,7 +252,8 @@ class ProviderAuthService:
         identity = await self._find_identity(db, verification.provider_user_id)
 
         if identity is not None:
-            if identity.user.tenant_id != tenant.id:
+            membership = await self._get_membership(db, identity.user.id, tenant.id)
+            if membership is None:
                 security_event_emitter.emit(
                     SecurityEvent(
                         event_type=SecurityEventType.LOGIN_FAILED,
@@ -288,10 +289,9 @@ class ProviderAuthService:
                 )
             )
             identity = await self._create_identity(db, user.id, verification, tenant.id)
-
-        membership = await self._get_membership(db, user.id, tenant.id)
-        if membership is None:
-            raise ProviderAuthError("No active membership for user in tenant.")
+            membership = await self._get_membership(db, user.id, tenant.id)
+            if membership is None:
+                raise ProviderAuthError("No active membership for user in tenant.")
 
         token_service = TokenService(self._settings)
         session_service = SessionService(

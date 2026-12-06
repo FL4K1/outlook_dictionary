@@ -19,9 +19,12 @@ from pydantic import BaseModel, Field
 class RefreshTokenRequest(BaseModel):
     """Request body for POST /auth/refresh."""
 
-    refresh_token: str = Field(
-        ...,
-        description="The refresh token to exchange for a new access token.",
+    refresh_token: str | None = Field(
+        default=None,
+        description=(
+            "The refresh token to exchange for a new access token "
+            "(optional if supplied via cookie)."
+        ),
     )
 
 
@@ -43,7 +46,7 @@ class TokenRequest(BaseModel):
 
 
 class TokenResponse(BaseModel):
-    """Response body for successful token issuance."""
+    """Response body for machine-client token issuance (/auth/token)."""
 
     access_token: str = Field(..., description="Newly issued access token.")
     refresh_token: str = Field(..., description="Newly issued refresh token.")
@@ -51,16 +54,30 @@ class TokenResponse(BaseModel):
     expires_in: int = Field(..., description="Access token lifetime in seconds.")
 
 
+class BrowserTokenResponse(BaseModel):
+    """Response body for browser-based token refresh or OAuth callback."""
+
+    access_token: str = Field(..., description="Newly issued access token.")
+    token_type: str = Field(default="bearer", description="Token type.")
+    expires_in: int = Field(..., description="Access token lifetime in seconds.")
+
+
 class LogoutRequest(BaseModel):
     """Request body for POST /auth/logout."""
 
-    refresh_token: str = Field(..., description="The refresh token to revoke.")
+    refresh_token: str | None = Field(
+        default=None,
+        description="The refresh token to revoke (optional if supplied via cookie).",
+    )
 
 
 class LogoutAllRequest(BaseModel):
     """Request body for POST /auth/logout-all."""
 
-    refresh_token: str = Field(
-        ...,
-        description=("Refresh token identifying the session whose siblings should be revoked."),
+    refresh_token: str | None = Field(
+        default=None,
+        description=(
+            "Refresh token identifying the session whose siblings should be "
+            "revoked (optional if supplied via cookie)."
+        ),
     )

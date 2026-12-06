@@ -91,6 +91,7 @@ from mip_workers.observability import (
 
 if TYPE_CHECKING:
     import uuid
+    from collections.abc import Sequence
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -98,8 +99,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: Only this event type is projected by the outbox consumer.
+#: Supported event types projected or dispatched by the outbox consumer.
 SUPPORTED_EVENT_TYPE = "MAIL_MESSAGE_MUTATED"
+SUPPORTED_EVENT_TYPES = {SUPPORTED_EVENT_TYPE, "MAIL_FOLDER_SYNC_REQUESTED"}
 
 #: Secret-shaped substrings are redacted before an error is persisted into
 #: ``outbox_events.last_error``, which is durable and operator-visible. Graph and
@@ -163,7 +165,7 @@ def outbox_job_id(event_id: uuid.UUID, lease_version: int) -> str:
 
 def _backoff_delay(attempt: int, base_seconds: float, max_seconds: float) -> float:
     """Exponential backoff, clamped to ``max_seconds``."""
-    delay = base_seconds * (2 ** max(0, attempt - 1))
+    delay = float(base_seconds) * float(2 ** max(0, attempt - 1))
     return min(delay, max_seconds)
 
 
@@ -239,13 +241,16 @@ class OutboxWorker:
         if event.status in (OutboxEventStatus.DONE, OutboxEventStatus.DEAD_LETTER):
             return False
 
-        if event.event_type != SUPPORTED_EVENT_TYPE:
+        if event.event_type not in SUPPORTED_EVENT_TYPES:
             return await self._dead_letter(
                 event,
                 worker_id,
                 lease_version,
                 f"Unrecognized or unsupported event_type: '{event.event_type}'",
             )
+
+        if event.event_type == "MAIL_FOLDER_SYNC_REQUESTED":
+            return await self._process_folder_sync_request(event, worker_id, lease_version)
 
         message = await self.message_repo.get(event.aggregate_id)
         if message is None:
@@ -356,6 +361,50 @@ class OutboxWorker:
             record_outbox_success()
         return cas_ok
 
+    async def _process_folder_sync_request(
+        self,
+        event: OutboxEvent,
+        worker_id: uuid.UUID,
+        lease_version: int,
+    ) -> bool:
+        """Handle a MAIL_FOLDER_SYNC_REQUESTED outbox event.
+
+        Dispatches sync_mailbox_job to ARQ under the deterministic job id,
+        following the M2 transaction invariant (no open PostgreSQL transaction during enqueue).
+        """
+        payload = event.payload or {}
+        mail_folder_id = payload.get("mail_folder_id") or str(event.aggregate_id)
+
+        # Release DB transaction before calling Redis
+        if self.session.in_transaction():
+            await self.session.commit()
+
+        if self.arq_redis is not None:
+            try:
+                await self.arq_redis.enqueue_job(
+                    "sync_mailbox_job",
+                    mail_folder_id,
+                    _job_id=f"sync:{mail_folder_id}:{event.id}",
+                )
+            except Exception as exc:
+                return await self._fail_recoverable(
+                    event,
+                    worker_id,
+                    lease_version,
+                    f"ARQ dispatch failed: {sanitize_error(exc)}",
+                )
+
+        cas_ok = await self.outbox_repo.update_status_cas(
+            event.id,
+            worker_id,
+            lease_version,
+            new_status=OutboxEventStatus.DONE,
+        )
+        await self.session.commit()
+        if cas_ok:
+            record_outbox_success()
+        return cas_ok
+
     # ------------------------------------------------------------------
     # Terminal state helpers
     # ------------------------------------------------------------------
@@ -396,7 +445,7 @@ class OutboxWorker:
         A single transient or unclassified failure never dead-letters the event.
         Only an exhausted attempt budget does.
         """
-        attempt = event.attempt_count + 1
+        attempt = (event.attempt_count or 0) + 1
 
         if attempt >= self.max_attempts:
             logger.error(
@@ -504,8 +553,8 @@ class OutboxWorker:
 # ----------------------------------------------------------------------
 def _build_document(
     message: MailMessage,
-    participants: list[Any],
-    memberships: list[Any],
+    participants: Sequence[Any],
+    memberships: Sequence[Any],
 ) -> dict[str, Any]:
     """Build the canonical Elasticsearch document for a mail message.
 

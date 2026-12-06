@@ -7,6 +7,7 @@ migration and application use the same connection details.
 from __future__ import annotations
 
 import asyncio
+import os
 from logging.config import fileConfig
 
 from alembic import context
@@ -30,14 +31,10 @@ def get_database_url() -> str:
     """Resolve the database URL from settings, falling back to config if unspecified."""
     from app.common.config import get_settings
 
-    url = get_settings().database_url
-    if not url:
-        url = config.get_main_option("sqlalchemy.url")
-
-    if url is None:
-        msg = "Database URL could not be resolved from settings or alembic.ini"
-        raise ValueError(msg)
-    return url
+    configured_url = config.get_main_option("sqlalchemy.url")
+    if config.config_file_name is None and configured_url:
+        return configured_url
+    return os.getenv("DATABASE_URL") or get_settings().database_url
 
 
 def run_migrations_offline() -> None:

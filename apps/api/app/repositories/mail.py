@@ -12,13 +12,14 @@ Provides persistence operations and fenced atomic CAS operations for:
 
 from __future__ import annotations
 
+import contextlib
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from sqlalchemy import delete, or_, select, update
 
-from app.repositories.base import BaseRepository
+from app.repositories.base import BaseRepository, _affected_rows
 from mip_models.mail import (
     MailAccount,
     MailFolder,
@@ -111,7 +112,7 @@ class MailAccountRepository(BaseRepository[MailAccount]):
         )
         result = await self.session.execute(stmt)
         await self.session.flush()
-        return result.rowcount == 1  # type: ignore[no-any-return]
+        return _affected_rows(result) == 1
 
     async def release_refresh_lease(
         self,
@@ -134,7 +135,266 @@ class MailAccountRepository(BaseRepository[MailAccount]):
         )
         result = await self.session.execute(stmt)
         await self.session.flush()
-        return result.rowcount == 1  # type: ignore[no-any-return]
+        return _affected_rows(result) == 1
+
+    async def acquire_discovery_leases(
+        self,
+        worker_id: uuid.UUID,
+        lease_duration: timedelta,
+        limit: int = 50,
+    ) -> list[tuple[uuid.UUID, int, int]]:
+        """Atomically claim eligible mail accounts for discovery using CTE FOR UPDATE SKIP LOCKED.
+
+        Returns list of (account_id, discovery_lease_version, discovery_attempt_count).
+        """
+        now = datetime.now(UTC)
+        locked_until = now + lease_duration
+
+        from sqlalchemy import text
+
+        cte_sql = text("""
+            WITH candidates AS (
+                SELECT id
+                FROM mail_accounts
+                WHERE status = 'active'
+                  AND is_active = true
+                  AND deleted_at IS NULL
+                  AND discovery_completed_at IS NULL
+                  AND (next_discovery_attempt_at IS NULL OR next_discovery_attempt_at <= :now)
+                  AND (discovery_locked_until IS NULL OR discovery_locked_until < :now)
+                ORDER BY connected_at ASC
+                LIMIT :limit
+                FOR UPDATE SKIP LOCKED
+            )
+            UPDATE mail_accounts m
+            SET discovery_locked_by = :worker_id,
+                discovery_locked_until = :locked_until,
+                discovery_lease_version = m.discovery_lease_version + 1
+            FROM candidates c
+            WHERE m.id = c.id
+            RETURNING m.id, m.discovery_lease_version, m.discovery_attempt_count;
+        """)
+
+        dialect_name = "postgresql"
+        with contextlib.suppress(Exception):
+            bind = (
+                self.session.get_bind()
+                if hasattr(self.session, "get_bind")
+                else getattr(self.session, "bind", None)
+            )
+            if bind and hasattr(bind, "dialect"):
+                dialect_name = getattr(bind.dialect, "name", "postgresql")
+
+        if dialect_name == "postgresql":
+            result = await self.session.execute(
+                cte_sql,
+                {
+                    "now": now,
+                    "worker_id": worker_id,
+                    "locked_until": locked_until,
+                    "limit": limit,
+                },
+            )
+            if hasattr(self.session, "flush"):
+                await self.session.flush()
+            return [(row[0], int(row[1]), int(row[2])) for row in result.all()]
+        else:
+            stmt = (
+                select(MailAccount.id)
+                .where(
+                    MailAccount.status == "active",
+                    MailAccount.is_active.is_(True),
+                    MailAccount.deleted_at.is_(None),
+                    MailAccount.discovery_completed_at.is_(None),
+                    MailAccount.next_discovery_attempt_at <= now,
+                    or_(
+                        MailAccount.discovery_locked_until.is_(None),
+                        MailAccount.discovery_locked_until < now,
+                    ),
+                )
+                .order_by(MailAccount.connected_at.asc())
+                .limit(limit)
+            )
+            cand_ids = list((await self.session.execute(stmt)).scalars().all())
+            if not cand_ids:
+                return []
+            upd_stmt = (
+                update(MailAccount)
+                .where(MailAccount.id.in_(cand_ids))
+                .values(
+                    discovery_locked_by=worker_id,
+                    discovery_locked_until=locked_until,
+                    discovery_lease_version=MailAccount.discovery_lease_version + 1,
+                )
+                .returning(
+                    MailAccount.id,
+                    MailAccount.discovery_lease_version,
+                    MailAccount.discovery_attempt_count,
+                )
+            )
+            result = await self.session.execute(upd_stmt)
+            if hasattr(self.session, "flush"):
+                await self.session.flush()
+            return [(row[0], int(row[1]), int(row[2])) for row in result.all()]
+
+    async def acquire_single_discovery_lease(
+        self,
+        mail_account_id: uuid.UUID,
+        worker_id: uuid.UUID,
+        lease_duration: timedelta,
+    ) -> tuple[int, int] | None:
+        """Atomically claim a specific mail account for discovery.
+
+        Returns (discovery_lease_version, discovery_attempt_count) or None if not claimable.
+        """
+        now = datetime.now(UTC)
+        locked_until = now + lease_duration
+
+        stmt = (
+            update(MailAccount)
+            .where(
+                MailAccount.id == mail_account_id,
+                MailAccount.status == "active",
+                MailAccount.is_active.is_(True),
+                MailAccount.deleted_at.is_(None),
+                MailAccount.discovery_completed_at.is_(None),
+                or_(
+                    MailAccount.next_discovery_attempt_at.is_(None),
+                    MailAccount.next_discovery_attempt_at <= now,
+                ),
+                or_(
+                    MailAccount.discovery_locked_until.is_(None),
+                    MailAccount.discovery_locked_until < now,
+                ),
+            )
+            .values(
+                discovery_locked_by=worker_id,
+                discovery_locked_until=locked_until,
+                discovery_lease_version=MailAccount.discovery_lease_version + 1,
+            )
+            .returning(MailAccount.discovery_lease_version, MailAccount.discovery_attempt_count)
+        )
+        result = await self.session.execute(stmt)
+        if hasattr(self.session, "flush"):
+            await self.session.flush()
+        row = result.first()
+        if row is None:
+            return None
+        return (int(row[0]), int(row[1]))
+
+    async def complete_discovery_cas(
+        self,
+        mail_account_id: uuid.UUID,
+        worker_id: uuid.UUID,
+        lease_version: int,
+    ) -> bool:
+        """Atomically mark discovery completed and clear lock via CAS fencing."""
+        now = datetime.now(UTC)
+        stmt = (
+            update(MailAccount)
+            .where(
+                MailAccount.id == mail_account_id,
+                MailAccount.discovery_locked_by == worker_id,
+                MailAccount.discovery_lease_version == lease_version,
+                MailAccount.discovery_locked_until > now,
+            )
+            .values(
+                discovery_completed_at=now,
+                discovery_attempt_count=0,
+                discovery_locked_by=None,
+                discovery_locked_until=None,
+            )
+        )
+        result = await self.session.execute(stmt)
+        if hasattr(self.session, "flush"):
+            await self.session.flush()
+        return _affected_rows(result) == 1
+
+    async def fail_discovery_recoverable_cas(
+        self,
+        mail_account_id: uuid.UUID,
+        worker_id: uuid.UUID,
+        lease_version: int,
+        attempt_count: int,
+        error_msg: str,
+        jitter_seconds: int = 0,
+    ) -> bool:
+        """Record transient discovery failure with exponential backoff and clear lock."""
+        now = datetime.now(UTC)
+        base_delay = 300 * (2 ** min(attempt_count, 10))
+        delay = max(10, min(base_delay + jitter_seconds, 86400))
+        next_attempt = now + timedelta(seconds=delay)
+
+        stmt = (
+            update(MailAccount)
+            .where(
+                MailAccount.id == mail_account_id,
+                MailAccount.discovery_locked_by == worker_id,
+                MailAccount.discovery_lease_version == lease_version,
+            )
+            .values(
+                discovery_attempt_count=attempt_count + 1,
+                next_discovery_attempt_at=next_attempt,
+                sync_error=error_msg[:1000] if error_msg else None,
+                discovery_locked_by=None,
+                discovery_locked_until=None,
+            )
+        )
+        result = await self.session.execute(stmt)
+        if hasattr(self.session, "flush"):
+            await self.session.flush()
+        return _affected_rows(result) == 1
+
+    async def fail_discovery_auth_cas(
+        self,
+        mail_account_id: uuid.UUID,
+        worker_id: uuid.UUID,
+        lease_version: int,
+        error_msg: str,
+    ) -> bool:
+        """Mark account disconnected due to auth/permission failure and clear lock."""
+        stmt = (
+            update(MailAccount)
+            .where(
+                MailAccount.id == mail_account_id,
+                MailAccount.discovery_locked_by == worker_id,
+                MailAccount.discovery_lease_version == lease_version,
+            )
+            .values(
+                status="disconnected",
+                sync_error=error_msg[:1000] if error_msg else None,
+                discovery_locked_by=None,
+                discovery_locked_until=None,
+            )
+        )
+        result = await self.session.execute(stmt)
+        if hasattr(self.session, "flush"):
+            await self.session.flush()
+        return _affected_rows(result) == 1
+
+    async def release_discovery_lease_cas(
+        self,
+        mail_account_id: uuid.UUID,
+        worker_id: uuid.UUID,
+        lease_version: int,
+    ) -> bool:
+        """Clear discovery lock using CAS fencing."""
+        stmt = (
+            update(MailAccount)
+            .where(
+                MailAccount.id == mail_account_id,
+                MailAccount.discovery_locked_by == worker_id,
+                MailAccount.discovery_lease_version == lease_version,
+            )
+            .values(
+                discovery_locked_by=None,
+                discovery_locked_until=None,
+            )
+        )
+        result = await self.session.execute(stmt)
+        if hasattr(self.session, "flush"):
+            await self.session.flush()
+        return _affected_rows(result) == 1
 
 
 class MailFolderRepository(BaseRepository[MailFolder]):
@@ -232,7 +492,7 @@ class MailSyncStateRepository(BaseRepository[MailSyncState]):
         )
         result = await self.session.execute(stmt)
         await self.session.flush()
-        return result.rowcount == 1  # type: ignore[no-any-return]
+        return _affected_rows(result) == 1
 
     async def update_sync_state_cas(
         self,
@@ -272,7 +532,7 @@ class MailSyncStateRepository(BaseRepository[MailSyncState]):
         )
         result = await self.session.execute(stmt)
         await self.session.flush()
-        return result.rowcount == 1  # type: ignore[no-any-return]
+        return _affected_rows(result) == 1
 
     async def release_sync_lease(
         self,
@@ -297,7 +557,7 @@ class MailSyncStateRepository(BaseRepository[MailSyncState]):
         )
         result = await self.session.execute(stmt)
         await self.session.flush()
-        return result.rowcount == 1  # type: ignore[no-any-return]
+        return _affected_rows(result) == 1
 
 
 class MailMessageRepository(BaseRepository[MailMessage]):
@@ -413,7 +673,7 @@ class MailMessageFolderRepository:
         )
         result = await self.session.execute(stmt)
         await self.session.flush()
-        return result.rowcount > 0  # type: ignore[no-any-return]
+        return _affected_rows(result) > 0
 
 
 class MailMessageParticipantRepository(BaseRepository[MailMessageParticipant]):
@@ -446,7 +706,7 @@ class MailMessageParticipantRepository(BaseRepository[MailMessageParticipant]):
         )
         result = await self.session.execute(stmt)
         await self.session.flush()
-        return result.rowcount  # type: ignore[no-any-return]
+        return _affected_rows(result)
 
 
 class OutboxEventRepository(BaseRepository[OutboxEvent]):
@@ -566,4 +826,4 @@ class OutboxEventRepository(BaseRepository[OutboxEvent]):
         )
         result = await self.session.execute(stmt)
         await self.session.flush()
-        return result.rowcount == 1  # type: ignore[no-any-return]
+        return _affected_rows(result) == 1
