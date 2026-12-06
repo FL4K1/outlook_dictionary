@@ -42,6 +42,7 @@ def test_settings() -> Settings:
 def app(test_settings: Settings):
     app = create_app(settings=test_settings)
     mock_db = MagicMock()
+    mock_db.commit = AsyncMock()
 
     async def _override_get_db():
         yield mock_db
@@ -60,6 +61,17 @@ async def client(app):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
         yield ac
+
+
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer invalid"}])
+async def test_protected_route_rejects_invalid_auth(
+    client: AsyncClient, headers: dict[str, str]
+) -> None:
+    with patch("app.auth.middleware.dependencies.get_session_factory", return_value=object()):
+        response = await client.get("/mail/accounts", headers=headers)
+
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] in {"AUTHENTICATION_FAILED", "TOKEN_INVALID"}
 
 
 class TestAuthRefresh:
@@ -114,7 +126,8 @@ class TestAuthRefresh:
         assert response.status_code == status.HTTP_200_OK
         body = response.json()
         assert body["access_token"] == "fake-access-token"  # noqa: S105
-        assert body["refresh_token"] == "new-refresh-token"  # noqa: S105
+        assert "refresh_token" not in body
+        assert "refresh_token=new-refresh-token" in response.headers.get("set-cookie", "")
         assert body["token_type"] == "bearer"  # noqa: S105
         assert body["expires_in"] == app._test_settings.jwt_access_token_expire_minutes * 60
 
@@ -494,7 +507,8 @@ class TestAuthRefresh:
 
         assert response.status_code == status.HTTP_200_OK
         body = response.json()
-        assert body["refresh_token"] == "new-refresh-token"  # noqa: S105
+        assert "refresh_token" not in body
+        assert "refresh_token=new-refresh-token" in response.headers.get("set-cookie", "")
 
     async def test_refresh_session_called_exactly_once(
         self,
@@ -585,8 +599,8 @@ class TestAuthRefresh:
 
         assert response.status_code == status.HTTP_200_OK
         body = response.json()
-        assert "new-refresh-token" in body["refresh_token"]
-        assert body["refresh_token"] != "valid-token"  # noqa: S105
+        assert "refresh_token" not in body
+        assert "refresh_token=new-refresh-token" in response.headers.get("set-cookie", "")
         assert body["access_token"] == "fake-access-token"  # noqa: S105
 
     async def test_refresh_propagates_request_id(

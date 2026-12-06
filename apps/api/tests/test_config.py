@@ -2,24 +2,36 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pytest
 from pydantic import ValidationError
 
 from app.common.config import Settings
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
 
 class TestEntraSettings:
     """Tests for Microsoft Entra ID configuration."""
 
-    def test_default_entra_settings(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_default_entra_settings(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
         for key in [
             "ENTRA_CLIENT_ID",
             "ENTRA_CLIENT_SECRET",
             "ENTRA_TENANT_ID",
             "ENTRA_REDIRECT_URI",
+            "ENTRA_SCOPES",
             "ENTRA_JWKS_ENDPOINT",
             "ENTRA_ISSUER",
             "ENTRA_AUDIENCE",
+            "ENTRA_CLOCK_SKEW_SECONDS",
         ]:
             monkeypatch.delenv(key, raising=False)
         settings = Settings()
@@ -92,6 +104,7 @@ class TestProductionValidation:
     def test_production_requires_entra_client_id(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("APP_ENV", "production")
         monkeypatch.setenv("JWT_SIGNING_SECRET", "a" * 32)
+        monkeypatch.setenv("METRICS_BEARER_TOKEN", "prod-metrics-secret-token-32-chars")
         monkeypatch.setenv("ENTRA_CLIENT_ID", "")
         with pytest.raises(ValidationError, match="entra_client_id must be configured"):
             Settings()
@@ -99,6 +112,7 @@ class TestProductionValidation:
     def test_production_requires_encryption_dek(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("APP_ENV", "production")
         monkeypatch.setenv("JWT_SIGNING_SECRET", "a" * 32)
+        monkeypatch.setenv("METRICS_BEARER_TOKEN", "prod-metrics-secret-token-32-chars")
         monkeypatch.setenv("ENTRA_CLIENT_ID", "client-123")
         monkeypatch.setenv("ENTRA_CLIENT_SECRET", "secret-123")
         monkeypatch.setenv("ENTRA_TENANT_ID", "tenant-123")
@@ -110,9 +124,19 @@ class TestProductionValidation:
         with pytest.raises(ValidationError, match="encryption_dek must be configured"):
             Settings()
 
+    def test_production_rejects_default_metrics_bearer_token(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("APP_ENV", "production")
+        monkeypatch.setenv("JWT_SIGNING_SECRET", "a" * 32)
+        monkeypatch.setenv("METRICS_BEARER_TOKEN", "dev-metrics-token-change-in-production")
+        with pytest.raises(ValidationError, match="metrics_bearer_token must not use"):
+            Settings()
+
     def test_production_valid_config(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("APP_ENV", "production")
         monkeypatch.setenv("JWT_SIGNING_SECRET", "a" * 32)
+        monkeypatch.setenv("METRICS_BEARER_TOKEN", "prod-metrics-secret-token-32-chars")
         monkeypatch.setenv("ENTRA_CLIENT_ID", "client-123")
         monkeypatch.setenv("ENTRA_CLIENT_SECRET", "secret-123")
         monkeypatch.setenv("ENTRA_TENANT_ID", "tenant-123")

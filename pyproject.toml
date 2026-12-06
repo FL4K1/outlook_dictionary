@@ -26,11 +26,12 @@ namespace_packages = true
 explicit_package_bases = true
 
 [[tool.mypy.overrides]]
-module = ["uvicorn.*", "redis.*", "elasticsearch.*", "minio.*", "structlog.*"]
+module = ["uvicorn.*", "redis.*", "elasticsearch.*", "minio.*", "structlog.*", "arq.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+pythonpath = ["."]
 testpaths = [
     "apps/api/tests",
     "apps/workers/tests",
@@ -72,7 +73,6 @@ dev = [
     "httpx>=0.28.1",
     "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",
-    "python-jose[cryptography]>=3.5.0",
     "ruff>=0.16.3",
 ]
 

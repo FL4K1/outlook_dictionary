@@ -132,6 +132,12 @@ class Settings(BaseSettings):
         description="Hex-encoded 32-byte data encryption key for provider tokens.",
     )
 
+    # --- Metrics & Observability ---
+    metrics_bearer_token: str = Field(
+        default="dev-metrics-token-change-in-production",
+        description="Bearer token required to scrape /metrics endpoints.",
+    )
+
     @model_validator(mode="after")
     def validate_token_settings(self) -> Settings:
         """Validate token configuration fails closed before runtime use."""
@@ -146,6 +152,20 @@ class Settings(BaseSettings):
 
         if self.is_production and self.jwt_signing_secret == "dev-only-change-me-minimum-32-bytes":  # noqa: S105
             msg = "Production JWT signing secret must not use the development default."
+            raise ValueError(msg)
+
+        return self
+
+    @model_validator(mode="after")
+    def validate_metrics_settings(self) -> Settings:
+        """Validate metrics configuration fails closed before runtime use."""
+        if not self.metrics_bearer_token:
+            msg = "metrics_bearer_token must not be empty."
+            raise ValueError(msg)
+
+        default_metrics_secret = "dev-metrics-token-change-in-production"  # noqa: S105
+        if self.is_production and self.metrics_bearer_token == default_metrics_secret:
+            msg = "Production metrics_bearer_token must not use the development default."
             raise ValueError(msg)
 
         return self
@@ -188,6 +208,8 @@ class Settings(BaseSettings):
             if len(dek_bytes) != 32:
                 msg = f"encryption_dek must be 32 bytes (64 hex chars), got {len(dek_bytes)} bytes."
                 raise ValueError(msg)
+            if self.is_production and not any(dek_bytes):
+                raise ValueError("Production encryption_dek must not be all zeros.")
 
         return self
 

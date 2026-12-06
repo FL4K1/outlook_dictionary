@@ -14,11 +14,15 @@ class MailAccountResponse(BaseModel):
     id: uuid.UUID
     tenant_id: uuid.UUID
     email_address: str
+    provider_type: str
     display_name: str | None = None
     status: str
     connected_at: datetime
     last_sync_at: datetime | None = None
     sync_error: str | None = None
+    discovery_completed_at: datetime | None = None
+    discovery_attempt_count: int = 0
+    next_discovery_attempt_at: datetime | None = None
 
     class Config:
         from_attributes = True

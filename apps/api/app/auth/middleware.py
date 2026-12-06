@@ -41,6 +41,7 @@ from app.auth.exceptions import (
 )
 from app.auth.public_routes import is_public_route
 from app.common import dependencies
+from app.common.exceptions import AppError, app_error_handler
 from app.common.logging import get_logger
 from app.repositories.auth import DeviceSessionRepository
 from app.repositories.core import MembershipRepository, TenantRepository
@@ -78,6 +79,12 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
         self.token_service = token_service
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        try:
+            return await self._dispatch(request, call_next)
+        except AppError as exc:
+            return await app_error_handler(request, exc)
+
+    async def _dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         request_id = request.headers.get("X-Request-ID")
         if request_id is None:
             request_id = str(uuid.uuid4())
@@ -219,6 +226,7 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
 
             if device_session.expires_at < now:
                 await device_session_repo.revoke(device_session.id, revoked_at=now)
+                await session.commit()
                 security_event_emitter.emit(
                     SecurityEvent(
                         event_type=SecurityEventType.SESSION_EXPIRED,
@@ -237,6 +245,7 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
             idle_limit = now - timedelta(hours=settings.session_idle_timeout_hours)
             if device_session.last_active_at < idle_limit:
                 await device_session_repo.revoke(device_session.id, revoked_at=now)
+                await session.commit()
                 security_event_emitter.emit(
                     SecurityEvent(
                         event_type=SecurityEventType.SESSION_EXPIRED,
@@ -384,6 +393,7 @@ class AuthenticationMiddleware(BaseHTTPMiddleware):
             )
 
             request.state.auth_context = context
+            device_session.last_active_at = now
 
             security_event_emitter.emit(
                 SecurityEvent(

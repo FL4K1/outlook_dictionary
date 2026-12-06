@@ -84,7 +84,7 @@ async def seeded_es(es_client: httpx.AsyncClient) -> AsyncGenerator[str, None]:
     # Clean up index
     await es_client.delete(f"/{index_name}", follow_redirects=True)
 
-    # Create mapping
+    # Create mapping aligned with canonical es_provisioning.py contract
     mapping = {
         "mappings": {
             "properties": {
@@ -92,8 +92,19 @@ async def seeded_es(es_client: httpx.AsyncClient) -> AsyncGenerator[str, None]:
                 "tenant_id": {"type": "keyword"},
                 "mail_account_id": {"type": "keyword"},
                 "subject": {"type": "text"},
-                "body": {"type": "text"},
-                "sender": {"type": "text"},
+                "body_preview": {"type": "text"},
+                "body": {
+                    "properties": {
+                        "contentType": {"type": "keyword"},
+                        "content": {"type": "text"},
+                    }
+                },
+                "sender": {
+                    "properties": {
+                        "name": {"type": "text"},
+                        "email": {"type": "keyword"},
+                    }
+                },
                 "sender_email": {"type": "keyword"},
                 "participants": {
                     "properties": {
@@ -128,8 +139,10 @@ async def seeded_es(es_client: httpx.AsyncClient) -> AsyncGenerator[str, None]:
             "tenant_id": str(TEST_TENANT_ID),
             "mail_account_id": "acc-1",
             "subject": "Hello World",
-            "body": "Welcome to the test",
-            "sender": "Alice",
+            "body_preview": "Welcome to the test",
+            "body": {"contentType": "text", "content": "Welcome to the test"},
+            "sender": {"name": "Alice", "email": "alice@example.com"},
+            "sender_email": "alice@example.com",
             "folder_ids": ["folder-A"],
             "is_read": False,
             "has_attachments": True,
@@ -141,8 +154,10 @@ async def seeded_es(es_client: httpx.AsyncClient) -> AsyncGenerator[str, None]:
             "tenant_id": str(TEST_TENANT_ID),
             "mail_account_id": "acc-1",
             "subject": "Important Meeting",
-            "body": "Strategy review meeting notes",
-            "sender": "Bob",
+            "body_preview": "Strategy review meeting notes",
+            "body": {"contentType": "text", "content": "Strategy review meeting notes"},
+            "sender": {"name": "Bob", "email": "bob@example.com"},
+            "sender_email": "bob@example.com",
             "folder_ids": ["folder-B"],
             "is_read": True,
             "has_attachments": False,
@@ -154,8 +169,10 @@ async def seeded_es(es_client: httpx.AsyncClient) -> AsyncGenerator[str, None]:
             "tenant_id": str(TEST_TENANT_ID),
             "mail_account_id": "acc-2",
             "subject": "Deleted Message",
-            "body": "This is a tombstone",
-            "sender": "Charlie",
+            "body_preview": "This is a tombstone",
+            "body": {"contentType": "text", "content": "This is a tombstone"},
+            "sender": {"name": "Charlie", "email": "charlie@example.com"},
+            "sender_email": "charlie@example.com",
             "folder_ids": ["folder-A"],
             "is_read": False,
             "has_attachments": False,
@@ -181,8 +198,10 @@ async def seeded_es(es_client: httpx.AsyncClient) -> AsyncGenerator[str, None]:
             "tenant_id": str(other_tenant),
             "mail_account_id": "acc-1",
             "subject": "Secret Top Agent",
-            "body": "Secret Message",
-            "sender": "Dave",
+            "body_preview": "Secret Message",
+            "body": {"contentType": "text", "content": "Secret Message"},
+            "sender": {"name": "Dave", "email": "dave@example.com"},
+            "sender_email": "dave@example.com",
             "folder_ids": ["folder-C"],
             "is_read": False,
             "has_attachments": False,

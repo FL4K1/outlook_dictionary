@@ -2,6 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## v0.4.0 - V1 Product Experience, Security & CI Hardening (PR-3.5+)
+
+*Completes the Next.js V1 dashboard and search UI, resolves authentication middleware/refresh revocation persistence, removes `python-jose`/`ecdsa`/`litellm`/`certifi` advisories, fixes strict MyPy compliance across all monorepo packages and workers, and aligns search/worker contracts.*
+
+### Added
+
+- `apps/web` V1 UI (`/` operations dashboard, `/auth/login`, `/auth/callback`, `MailAccountCard`, `DiscoveryStatusBadge`, `SearchDegradationBanner`, `SearchHit` result cards).
+- `apps/api/app/api/metrics/` and `apps/workers/src/mip_workers/metrics_server.py` (`aiohttp` runtime metrics server protected by `METRICS_BEARER_TOKEN`).
+- `apps/api/alembic/versions/0006_add_mail_discovery_foundation.py` migration and `MailAccount` discovery tracking columns (`provider_type`, `discovery_completed_at`, `discovery_attempt_count`, `next_discovery_attempt_at`).
+- Next.js frontend ESLint, TypeScript, and production build job in `.github/workflows/ci.yml`.
+- Verified UI and OpenAPI walkthrough screenshots in `docs/screenshots/`.
+
+### Fixed
+
+- `AuthenticationMiddleware.dispatch()` catches `AppError` via `app_error_handler` (returning structured `401` JSON instead of HTTP `500`), commits expired/idle session revocations before rejecting, and updates `device_session.last_active_at`.
+- `_execute_refresh()` commits token-reuse and session-expiry revocations before raising; returning Entra sign-in enforces tenant membership cleanly with a single lookup; `/auth/dev-session` restricted strictly to `Environment.DEVELOPMENT`.
+- Migrated `mip_providers.identity.jwks` off `python-jose`/`ecdsa` to `PyJWT[crypto]>=2.15.0`, bumped `litellm>=1.103.1` and `certifi>=2026.10.18` (`pip-audit` passes with zero known vulnerabilities), and added missing `aiohttp>=3.10.0` dependency to `apps/workers`.
+- Aligned `SearchService` `multi_match` query fields (`sender.name`, `sender_email`, `body_preview`, `body.content`) with strict Elasticsearch mappings and deduplicated `backfill.py` sender extraction via `canonical_sender_email()`.
+- Keyed `OutboxWorker` `MAIL_FOLDER_SYNC_REQUESTED` ARQ jobs with `event.id` (`sync:{mail_folder_id}:{event.id}`) so manual sync triggers are not silently dropped for 1 hour by ARQ `keep_result=3600`.
+- Resolved all strict MyPy diagnostics across `mip_models`, `mip_providers`, `mip_ai`, `mip_email_parser`, `app`, and `mip_workers`, and promoted `typecheck` and `security` (`pip-audit`) in CI to blocking gates.
+
+---
+
 ## v0.3.0-alpha.3 - Middleware & Authorization (PR-1.2.4)
 
 *This release introduces request-time authentication and authorization enforcement, closing the gap between token infrastructure and API protection.*

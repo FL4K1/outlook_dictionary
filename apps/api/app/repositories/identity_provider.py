@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import select, update
 
-from app.repositories.base import BaseRepository
+from app.repositories.base import BaseRepository, _affected_rows
 from mip_models.identity_provider import (
     EntraTenantMapping,
     IdentityProviderCredential,
@@ -151,7 +151,7 @@ class IdentityProviderCredentialRepository(BaseRepository[IdentityProviderCreden
         )
         result = await self.session.execute(stmt)
         await self.session.flush()
-        return result.rowcount > 0  # type: ignore[attr-defined]
+        return _affected_rows(result) > 0
 
 
 class EntraTenantMappingRepository(BaseRepository[EntraTenantMapping]):

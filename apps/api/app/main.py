@@ -118,6 +118,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     register_exception_handlers(app)
 
     from app.api.mail.router import router as mail_router
+    from app.api.metrics.router import router as metrics_router
     from app.api.search.router import router as search_router
 
     # --- Routers ---
@@ -126,5 +127,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(entra_router)
     app.include_router(search_router)
     app.include_router(mail_router)
+    app.include_router(metrics_router)
 
     return app

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -11,10 +12,6 @@ from fastapi import Request
 from starlette.responses import Response
 
 from app.auth.context import AuthenticationContext
-from app.auth.exceptions import (
-    AuthenticationError,
-    TokenInvalidError,
-)
 from app.auth.middleware import AuthenticationMiddleware
 from app.auth.policy import PolicyEngine
 from app.auth.tokens import TokenService
@@ -112,14 +109,13 @@ class TestAuthenticationMiddlewareUnit:
         request.client = MagicMock(host="127.0.0.1")
 
         call_next = AsyncMock()
-        with (
-            patch(
-                "app.auth.middleware.dependencies.get_session_factory",
-                return_value=MagicMock(),
-            ),
-            pytest.raises(AuthenticationError),
+        with patch(
+            "app.auth.middleware.dependencies.get_session_factory",
+            return_value=MagicMock(),
         ):
-            await middleware.dispatch(request, call_next)
+            response = await middleware.dispatch(request, call_next)
+        assert response.status_code == 401
+        assert json.loads(response.body)["error"]["code"] == "AUTHENTICATION_FAILED"
         call_next.assert_not_called()
 
 
@@ -409,12 +405,13 @@ class TestProviderDerivation:
 
         call_next = AsyncMock()
 
-        with (
-            patch(
-                "app.auth.middleware.dependencies.get_session_factory", return_value=mock_factory
-            ),
-            pytest.raises(TokenInvalidError, match="Session identity not found"),
+        with patch(
+            "app.auth.middleware.dependencies.get_session_factory", return_value=mock_factory
         ):
-            await middleware.dispatch(request, call_next)
+            response = await middleware.dispatch(request, call_next)
 
+        assert response.status_code == 401
+        payload = json.loads(response.body)
+        assert payload["error"]["code"] == "TOKEN_INVALID"
+        assert "Session identity not found" in payload["error"]["message"]
         call_next.assert_not_called()

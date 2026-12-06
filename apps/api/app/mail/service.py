@@ -7,12 +7,15 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
+from app.repositories.mail import OutboxEventRepository
 from mip_models.base import MailAccountStatus
 from mip_models.identity_provider import IdentityProviderCredential
 from mip_models.mail import (
     MailAccount,
     MailFolder,
     MailSyncState,
+    OutboxEvent,
+    OutboxEventStatus,
     ProviderCredential,
 )
 from mip_models.user import Identity
@@ -42,7 +45,12 @@ class MailAccountNotFoundError(MailAccountError):
 class MailLifecycleService:
     """Manages creation, binding, and deactivation of MailAccounts."""
 
-    def __init__(self, db: AsyncSession, settings: Settings, encryption: EncryptionService) -> None:
+    def __init__(
+        self,
+        db: AsyncSession,
+        settings: Settings,
+        encryption: EncryptionService | None = None,
+    ) -> None:
         self.db = db
         self.settings = settings
         self.encryption = encryption
@@ -87,6 +95,12 @@ class MailLifecycleService:
             existing_acc.connected_at = now
             existing_acc.is_active = True
             existing_acc.deleted_at = None
+            existing_acc.sync_error = None
+            existing_acc.discovery_locked_by = None
+            existing_acc.discovery_locked_until = None
+            existing_acc.discovery_lease_version = (existing_acc.discovery_lease_version or 1) + 1
+            existing_acc.discovery_attempt_count = 0
+            existing_acc.next_discovery_attempt_at = now
             account = existing_acc
 
             # Update existing ProviderCredential
@@ -185,9 +199,9 @@ class MailLifecycleService:
         return account
 
     async def enqueue_folder_sync(
-        self, context: AuthenticationContext, account_id: uuid.UUID, arq_redis: Any
+        self, context: AuthenticationContext, account_id: uuid.UUID, arq_redis: Any = None
     ) -> int:
-        """Enqueue sync jobs for all folders in the account via ARQ."""
+        """Enqueue sync jobs for all active folders in the account via transactional OutboxEvent."""
         # Find folders
         stmt = select(MailFolder).where(
             MailFolder.tenant_id == context.tenant_id,
@@ -198,11 +212,37 @@ class MailLifecycleService:
         if not folders:
             return 0
 
+        outbox_repo = OutboxEventRepository(self.db)
         enqueued = 0
+        now = datetime.now(UTC)
         for f in folders:
-            job = await arq_redis.enqueue_job("sync_mailbox_job", str(f.id), _job_id=f"sync:{f.id}")
-            if job is not None:
-                enqueued += 1
+            # Check if pending event already exists for this folder to prevent duplicate enqueues
+            stmt_exist = select(OutboxEvent).where(
+                OutboxEvent.tenant_id == context.tenant_id,
+                OutboxEvent.aggregate_id == f.id,
+                OutboxEvent.event_type == "MAIL_FOLDER_SYNC_REQUESTED",
+                OutboxEvent.status.in_([OutboxEventStatus.PENDING, OutboxEventStatus.IN_FLIGHT]),
+            )
+            existing_ev = (await self.db.execute(stmt_exist)).scalars().first()
+            if existing_ev:
+                continue
+
+            idempotency_key = f"sync:folder:{f.id}:{int(now.timestamp())}"
+            await outbox_repo.create_event(
+                tenant_id=context.tenant_id,
+                aggregate_id=f.id,
+                aggregate_version=1,
+                event_type="MAIL_FOLDER_SYNC_REQUESTED",
+                idempotency_key=idempotency_key,
+                payload={
+                    "mail_folder_id": str(f.id),
+                    "mail_account_id": str(account_id),
+                    "tenant_id": str(context.tenant_id),
+                },
+            )
+            enqueued += 1
+
+        await self.db.commit()
         return enqueued
 
     async def get_sync_status(

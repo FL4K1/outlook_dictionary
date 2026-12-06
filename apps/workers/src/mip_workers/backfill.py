@@ -20,6 +20,7 @@ from mip_ai.embeddings.errors import (
 )
 from mip_ai.embeddings.text import build_semantic_text
 from mip_models.mail import BackfillStatus, EmbeddingBackfillProgress, MailMessage
+from mip_workers.es_provisioning import canonical_sender_email
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -162,11 +163,7 @@ class EmbeddingBackfillWorker:
         # Build texts
         texts: list[str] = []
         for msg in messages:
-            sender_str = ""
-            if isinstance(msg.sender, dict):
-                sender_str = str(msg.sender.get("emailAddress", {}).get("address", ""))
-            elif isinstance(msg.sender, str):
-                sender_str = msg.sender
+            sender_str = canonical_sender_email(msg.sender)
 
             texts.append(
                 build_semantic_text(

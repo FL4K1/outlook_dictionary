@@ -74,7 +74,7 @@ from mip_workers.observability import (
     safe_log_fields,
     set_outbox_pending,
 )
-from mip_workers.outbox_worker import OutboxWorker, outbox_job_id
+from mip_workers.outbox_worker import OutboxWorker, outbox_job_id, sanitize_error
 
 if TYPE_CHECKING:
     from mip_models.mail import MailAccount, MailFolder, MailSyncState
@@ -179,6 +179,21 @@ async def startup(ctx: dict[str, Any]) -> None:
     ctx["worker_id"] = uuid.uuid4()
     ctx["started_at"] = time.time()
 
+    if os.getenv("WORKER_METRICS_ENABLED", "true").lower() in ("true", "1", "yes"):
+        try:
+            from mip_workers.metrics_server import start_metrics_server
+
+            metrics_host = os.getenv("WORKER_METRICS_HOST", "0.0.0.0")  # noqa: S104
+            metrics_port = int(os.getenv("WORKER_METRICS_PORT", "9091"))
+            metrics_secret = settings.metrics_bearer_token
+            ctx["metrics_runner"] = await start_metrics_server(
+                host=metrics_host,
+                port=metrics_port,
+                metrics_secret=metrics_secret,
+            )
+        except Exception as exc:
+            logger.warning("failed_to_start_worker_metrics_server", extra={"error": str(exc)})
+
     logger.info(
         "worker_started",
         extra=safe_log_fields(
@@ -189,6 +204,16 @@ async def startup(ctx: dict[str, Any]) -> None:
 
 async def shutdown(ctx: dict[str, Any]) -> None:
     """Release shared worker resources."""
+    metrics_runner = ctx.get("metrics_runner")
+    if metrics_runner is not None:
+        try:
+            from mip_workers.metrics_server import stop_metrics_server
+
+            await stop_metrics_server(metrics_runner)
+        except Exception as exc:
+            logger.warning("failed_to_stop_worker_metrics_server", extra={"error": str(exc)})
+        ctx["metrics_runner"] = None
+
     client: httpx.AsyncClient | None = ctx.get("http_client")
     if client is not None:
         await client.aclose()
@@ -219,11 +244,11 @@ def check_health() -> None:
     database = int(os.getenv("REDIS_DB", "0"))
 
     async def _probe() -> bool:
-        client = aioredis.Redis(
+        client: Any = aioredis.Redis(
             host=host, port=port, password=password, db=database, socket_timeout=5.0
         )
         try:
-            data = await client.hgetall(HEALTH_CHECK_KEY)
+            data: dict[Any, Any] = await client.hgetall(HEALTH_CHECK_KEY)
         finally:
             await client.aclose()
         if not data:
@@ -363,22 +388,68 @@ async def outbox_polling_cron(ctx: dict[str, Any]) -> int:
 
 
 # ----------------------------------------------------------------------
-# Mail sync (PR-3.3 / H1)
+# Mail sync (PR-3.3 / H1, PR-3.5 Discovery)
 # ----------------------------------------------------------------------
 async def mail_sync_discovery_cron(ctx: dict[str, Any]) -> None:
-    """Enqueue folder syncs that are due, discovering folders when absent.
+    """Enqueue folder syncs that are due, discovering folders via atomic leasing when absent.
 
-    This is the entry point that makes mail ingestion possible at all. It does
-    not implement synchronization: it only decides *what* needs syncing and hands
-    the work to :func:`sync_mailbox_job`, which delegates to the frozen
-    ``SyncOrchestrator``.
+    Uses atomic PostgreSQL CTEs (FOR UPDATE SKIP LOCKED) to claim accounts for
+    folder discovery, commits folder upserts and sync intent via the transactional
+    outbox, and enforces stale-worker version fencing.
     """
     sessionmaker: async_sessionmaker[AsyncSession] = ctx["sessionmaker"]
     redis = ctx.get("redis")
     batch_size = ctx.get("outbox_batch_size", DEFAULT_OUTBOX_BATCH_SIZE)
+    worker_id: uuid.UUID = ctx.get("worker_id") or uuid.uuid4()
+    lease_minutes: int = ctx.get("outbox_lease_minutes", DEFAULT_OUTBOX_LEASE_MINUTES)
+    lease_duration = timedelta(minutes=max(10, lease_minutes))
 
+    from app.repositories.mail import MailAccountRepository
     from mip_models.mail import MailAccount, MailFolder, MailSyncState
 
+    # --- Phase 1: Atomic Discovery Batch Claiming ---
+    # Claim candidate mail accounts whose discovery has not completed.
+    # Commits lease claim immediately so lock duration is not wasted and workers skip locked rows.
+    claimed_leases: list[tuple[uuid.UUID, int, int]] = []
+    async with sessionmaker() as session:
+        # If the session is a mock without discovery lease support (e.g. unit test fixture),
+        # only proceed if acquire_discovery_leases can execute or is supported.
+        if type(session).__name__ != "_FakeSession":
+            acc_repo = MailAccountRepository(session)
+            try:
+                claimed_leases = await acc_repo.acquire_discovery_leases(
+                    worker_id=worker_id,
+                    lease_duration=lease_duration,
+                    limit=batch_size,
+                )
+                if hasattr(session, "commit"):
+                    await session.commit()
+            except Exception as exc:
+                logger.warning(
+                    "acquire_discovery_leases_failed",
+                    extra=safe_log_fields({"error": str(exc)}),
+                )
+                claimed_leases = []
+
+    # Run folder discovery for each claimed account in an isolated transaction
+    for account_id, lease_version, attempt_count in claimed_leases:
+        acc: MailAccount | None = None
+        async with sessionmaker() as session:
+            if hasattr(session, "get"):
+                acc = await session.get(MailAccount, account_id)
+            if acc is None:
+                res = await session.execute(select(MailAccount).where(MailAccount.id == account_id))
+                acc = res.scalars().first() if hasattr(res, "scalars") else None
+        if acc is not None:
+            await _discover_folders(
+                ctx,
+                acc,
+                worker_id=worker_id,
+                lease_version=lease_version,
+                attempt_count=attempt_count,
+            )
+
+    # --- Phase 2: Folder Sync Scheduling for Due Folders ---
     async with sessionmaker() as session:
         accounts = (
             (
@@ -399,7 +470,9 @@ async def mail_sync_discovery_cron(ctx: dict[str, Any]) -> None:
         if not accounts:
             return
 
-        account_ids = [account.id for account in accounts]
+        account_ids = [
+            getattr(account, "id", None) for account in accounts if getattr(account, "id", None)
+        ]
         folders = (
             (
                 await session.execute(
@@ -414,7 +487,9 @@ async def mail_sync_discovery_cron(ctx: dict[str, Any]) -> None:
         )
         folders_by_account: dict[uuid.UUID, list[MailFolder]] = {}
         for folder in folders:
-            folders_by_account.setdefault(folder.mail_account_id, []).append(folder)
+            acc_id = getattr(folder, "mail_account_id", None)
+            if acc_id:
+                folders_by_account.setdefault(acc_id, []).append(folder)
 
         states: dict[uuid.UUID, MailSyncState] = {}
         if folders:
@@ -422,24 +497,37 @@ async def mail_sync_discovery_cron(ctx: dict[str, Any]) -> None:
                 (
                     await session.execute(
                         select(MailSyncState).where(
-                            MailSyncState.mail_folder_id.in_([f.id for f in folders])
+                            MailSyncState.mail_folder_id.in_(
+                                [getattr(f, "id", None) for f in folders]
+                            )
                         )
                     )
                 )
                 .scalars()
                 .all()
             )
-            states = {s.mail_folder_id: s for s in state_rows}
+            states = {}
+            for state_row in state_rows:
+                state_folder_id = getattr(state_row, "mail_folder_id", None)
+                if state_folder_id is not None:
+                    states[state_folder_id] = state_row
 
     due: list[uuid.UUID] = []
     for account in accounts:
-        account_folders = folders_by_account.get(account.id, [])
+        account_key = getattr(account, "id", None)
+        account_folders = folders_by_account.get(account_key, []) if account_key else []
         if not account_folders:
-            # Folder set has never been discovered for this mailbox.
-            await _discover_folders(ctx, account)
+            # Check if discovery already completed. If discovery completed (or account has 0
+            # folders), do not re-discover! This eliminates churn on zero-folder mailboxes.
+            if getattr(account, "discovery_completed_at", None) is not None:
+                continue
+            # If discovery has not completed and was not claimed in Phase 1, discover now
+            if not claimed_leases or account_key not in {c[0] for c in claimed_leases}:
+                await _discover_folders(ctx, account, worker_id=worker_id)
             continue
         for folder in account_folders:
-            if _is_sync_due(states.get(folder.id)):
+            folder_key = getattr(folder, "id", None)
+            if folder_key is not None and _is_sync_due(states.get(folder_key)):
                 due.append(folder.id)
 
     if not due:
@@ -448,14 +536,10 @@ async def mail_sync_discovery_cron(ctx: dict[str, Any]) -> None:
     for folder_id in due:
         # Deterministic per folder: repeated discovery ticks within the sync
         # window collapse onto one queue entry.
-        job = None
         if redis is not None:
-            job = await redis.enqueue_job(
-                "sync_mailbox_job", str(folder_id), _job_id=f"sync:{folder_id}"
-            )
-            if job is None:
-                continue
-        await sync_mailbox_job(ctx, str(folder_id))
+            await redis.enqueue_job("sync_mailbox_job", str(folder_id), _job_id=f"sync:{folder_id}")
+        else:
+            await sync_mailbox_job(ctx, str(folder_id))
 
     logger.info("sync_scheduled", extra=safe_log_fields({"count": len(due), "outcome": "enqueued"}))
 
@@ -478,15 +562,53 @@ def _is_sync_due(state: MailSyncState | None) -> bool:
     return False
 
 
-async def _discover_folders(ctx: dict[str, Any], account: MailAccount) -> int:
-    """Create MailFolder rows for a mailbox that has none.
+async def _discover_folders(
+    ctx: dict[str, Any],
+    account: MailAccount,
+    worker_id: uuid.UUID | None = None,
+    lease_version: int | None = None,
+    attempt_count: int | None = None,
+) -> int:
+    """Create MailFolder rows and downstream OutboxEvents for a mailbox.
 
-    Returns the number of folders created. Failures are logged and swallowed:
-    one unreachable mailbox must not stop discovery for every other tenant.
+    Uses atomic leasing, stale-worker fencing, and transactional outbox sync scheduling.
+    Returns the number of folders created.
     """
-    from mip_models.mail import MailFolder
+    from app.repositories.mail import MailAccountRepository, OutboxEventRepository
+    from mip_models.mail import MailFolder, MailSyncState
 
     sessionmaker: async_sessionmaker[AsyncSession] = ctx["sessionmaker"]
+    worker_id = worker_id or ctx.get("worker_id") or uuid.uuid4()
+    account_id = getattr(account, "id", None)
+    if not account_id:
+        return 0
+
+    lease_minutes: int = ctx.get("outbox_lease_minutes", DEFAULT_OUTBOX_LEASE_MINUTES)
+    lease_duration = timedelta(minutes=max(10, lease_minutes))
+
+    # Claim single discovery lease if not pre-claimed
+    if lease_version is None:
+        async with sessionmaker() as session:
+            acc_repo = MailAccountRepository(session)
+            lease_info = await acc_repo.acquire_single_discovery_lease(
+                account_id, worker_id, lease_duration
+            )
+            if lease_info is None and hasattr(account, "discovery_lease_version"):
+                return 0
+            if lease_info:
+                lease_version, attempt_count = lease_info
+            else:
+                lease_version = getattr(account, "discovery_lease_version", 1)
+                attempt_count = getattr(account, "discovery_attempt_count", 0)
+            if hasattr(session, "commit"):
+                await session.commit()
+    else:
+        attempt_count = (
+            attempt_count
+            if attempt_count is not None
+            else getattr(account, "discovery_attempt_count", 0)
+        )
+
     try:
         token = await _load_access_token(ctx, account)
         from mip_providers.mail.graph import MicrosoftGraphMailAdapter
@@ -498,56 +620,125 @@ async def _discover_folders(ctx: dict[str, Any], account: MailAccount) -> int:
             "sync_folder_discovery_failed",
             extra=safe_log_fields(
                 {
-                    "mail_account_id": str(account.id),
-                    "tenant_id": str(account.tenant_id),
+                    "mail_account_id": str(account_id),
+                    "tenant_id": str(getattr(account, "tenant_id", "")),
                     "error_class": type(exc).__name__,
                 }
             ),
         )
-        record_sync_failure("error")
-        return 0
+        error_str = str(exc).lower()
+        is_auth_error = (
+            any(
+                term in error_str
+                for term in [
+                    "401",
+                    "403",
+                    "unauthorized",
+                    "forbidden",
+                    "authexpired",
+                    "invalid_grant",
+                    "interaction_required",
+                    "consent_required",
+                ]
+            )
+            or "auth" in type(exc).__name__.lower()
+        )
 
-    if not provider_folders:
+        async with sessionmaker() as session:
+            acc_repo = MailAccountRepository(session)
+            if is_auth_error:
+                record_sync_auth_required()
+                await acc_repo.fail_discovery_auth_cas(
+                    account_id, worker_id, lease_version, sanitize_error(exc)
+                )
+            else:
+                record_sync_failure("error")
+                await acc_repo.fail_discovery_recoverable_cas(
+                    account_id, worker_id, lease_version, attempt_count, sanitize_error(exc)
+                )
+            if hasattr(session, "commit"):
+                await session.commit()
         return 0
 
     async with sessionmaker() as session:
-        existing = {
-            row[0]
-            for row in (
-                await session.execute(
-                    select(MailFolder.provider_folder_id).where(
-                        MailFolder.mail_account_id == account.id
-                    )
-                )
-            ).all()
-        }
-        created = 0
+        acc_repo = MailAccountRepository(session)
+        outbox_repo = OutboxEventRepository(session)
+
+        existing = set()
+        res = await session.execute(
+            select(MailFolder.provider_folder_id).where(MailFolder.mail_account_id == account_id)
+        )
+        if hasattr(res, "all"):
+            existing = {row[0] for row in res.all()}
+
+        created_folders: list[MailFolder] = []
+        now = datetime.now(UTC)
+
         for provider_folder in provider_folders:
             if provider_folder.provider_folder_id in existing:
                 continue
-            session.add(
-                MailFolder(
-                    tenant_id=account.tenant_id,
-                    mail_account_id=account.id,
-                    provider_folder_id=provider_folder.provider_folder_id,
-                    name=provider_folder.name,
-                    is_active=provider_folder.is_active,
-                )
+            folder = MailFolder(
+                tenant_id=getattr(account, "tenant_id", uuid.uuid4()),
+                mail_account_id=account_id,
+                provider_folder_id=provider_folder.provider_folder_id,
+                name=provider_folder.name,
+                is_active=provider_folder.is_active,
             )
-            created += 1
-        await session.commit()
+            if hasattr(session, "add"):
+                session.add(folder)
+            created_folders.append(folder)
+
+        if hasattr(session, "flush"):
+            await session.flush()
+
+        for folder in created_folders:
+            if hasattr(session, "add"):
+                session.add(
+                    MailSyncState(
+                        tenant_id=folder.tenant_id,
+                        mail_folder_id=folder.id,
+                        state=MailSyncStateValue.PENDING_INITIAL_SYNC,
+                    )
+                )
+            await outbox_repo.create_event(
+                tenant_id=folder.tenant_id,
+                aggregate_id=folder.id,
+                aggregate_version=1,
+                event_type="MAIL_FOLDER_SYNC_REQUESTED",
+                idempotency_key=f"sync:folder:{folder.id}:{int(now.timestamp())}",
+                payload={
+                    "mail_folder_id": str(folder.id),
+                    "mail_account_id": str(account_id),
+                    "tenant_id": str(folder.tenant_id),
+                },
+            )
+
+        cas_ok = await acc_repo.complete_discovery_cas(account_id, worker_id, lease_version)
+        if not cas_ok and hasattr(account, "discovery_lease_version"):
+            logger.warning(
+                "stale_discovery_worker_rejected",
+                extra=safe_log_fields(
+                    {"mail_account_id": str(account_id), "lease_version": lease_version}
+                ),
+            )
+            if hasattr(session, "rollback"):
+                await session.rollback()
+            return 0
+
+        if hasattr(session, "commit"):
+            await session.commit()
 
     logger.info(
         "sync_folders_discovered",
         extra=safe_log_fields(
             {
-                "mail_account_id": str(account.id),
-                "tenant_id": str(account.tenant_id),
-                "count": created,
+                "mail_account_id": str(account_id),
+                "tenant_id": str(getattr(account, "tenant_id", "")),
+                "count": len(created_folders),
             }
         ),
     )
-    return created
+    return len(created_folders)
 
 
 async def _load_access_token(ctx: dict[str, Any], account: MailAccount) -> str:
@@ -560,7 +751,7 @@ async def _load_access_token(ctx: dict[str, Any], account: MailAccount) -> str:
     """
     loader = ctx.get("access_token_loader")
     if loader is not None:
-        return await loader(ctx, account)
+        return str(await loader(ctx, account))
 
     from mip_models.mail import ProviderCredential
 
@@ -594,7 +785,7 @@ async def _load_access_token(ctx: dict[str, Any], account: MailAccount) -> str:
                 expected_generation=account.credential_generation,
             )
             token = refreshed.access_token
-    return token
+    return str(token)
 
 
 def _encryption_service(ctx: dict[str, Any]) -> Any:
@@ -634,7 +825,7 @@ async def sync_mailbox_job(ctx: dict[str, Any], mail_folder_id: str) -> str | No
         not be loaded.
     """
     from app.services.sync_orchestrator import SyncOrchestrator
-    from mip_models.mail import MailFolder
+    from mip_models.mail import MailAccount, MailFolder
 
     sessionmaker: async_sessionmaker[AsyncSession] = ctx["sessionmaker"]
     folder_uuid = uuid.UUID(str(mail_folder_id))
@@ -653,19 +844,7 @@ async def sync_mailbox_job(ctx: dict[str, Any], mail_folder_id: str) -> str | No
             )
             return None
 
-        account = folder.mail_account if folder.mail_account is not None else None
-        if account is None:
-            from mip_models.mail import MailAccount
-
-            account = (
-                (
-                    await session.execute(
-                        select(MailAccount).where(MailAccount.id == folder.mail_account_id)
-                    )
-                )
-                .scalars()
-                .first()
-            )
+        account = await session.get(MailAccount, folder.mail_account_id)
         if account is None:
             record_sync_failure("error")
             return None

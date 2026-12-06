@@ -152,9 +152,19 @@ def _scalars_returning(obj: Any) -> Any:
 class _FakeSession:
     def __init__(self, results: list[Any]) -> None:
         self._results = list(results)
+        self._known_accounts: dict[Any, Any] = {}
 
     async def execute(self, _stmt: Any) -> Any:
-        return _scalars_returning(self._results.pop(0) if self._results else None)
+        item = self._results.pop(0) if self._results else None
+        account = getattr(item, "mail_account", None)
+        if account is not None and getattr(account, "id", None) is not None:
+            self._known_accounts[account.id] = account
+        return _scalars_returning(item)
+
+    async def get(self, _model: Any, ident: Any) -> Any:
+        if self._results:
+            return self._results.pop(0)
+        return self._known_accounts.get(ident)
 
     async def __aenter__(self) -> Any:
         return self
