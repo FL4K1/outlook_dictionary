@@ -152,6 +152,7 @@ jobs:
       REDIS_PORT: "6380"
       REDIS_URL: redis://localhost:6380/0
       REDIS_TEST_URL: redis://localhost:6380/0
+      TEST_REDIS_URL: redis://localhost:6380/0
       EMBEDDING_PROVIDER: mock
       EMBEDDING_DIMENSION: "1536"
     steps:

@@ -53,9 +53,9 @@ def get_encryption_service(
 def get_mail_service(
     db: AsyncSession = Depends(get_db),
     settings: Settings = Depends(get_settings),
-    encryption: EncryptionService = Depends(get_encryption_service),
 ) -> MailLifecycleService:
     """Dependency injecting the MailLifecycleService."""
+    encryption = EncryptionService(dek=settings.encryption_dek) if settings.encryption_dek else None
     return MailLifecycleService(db=db, settings=settings, encryption=encryption)
 
 

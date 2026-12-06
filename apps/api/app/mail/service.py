@@ -45,7 +45,12 @@ class MailAccountNotFoundError(MailAccountError):
 class MailLifecycleService:
     """Manages creation, binding, and deactivation of MailAccounts."""
 
-    def __init__(self, db: AsyncSession, settings: Settings, encryption: EncryptionService) -> None:
+    def __init__(
+        self,
+        db: AsyncSession,
+        settings: Settings,
+        encryption: EncryptionService | None = None,
+    ) -> None:
         self.db = db
         self.settings = settings
         self.encryption = encryption
