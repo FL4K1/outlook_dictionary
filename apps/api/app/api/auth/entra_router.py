@@ -214,7 +214,6 @@ async def entra_callback(
 ) -> EntraCallbackResponse:
     """Handle Entra ID OAuth2 callback and return platform tokens."""
     request_id = getattr(request.state, "request_id", None)
-    provider_auth = _get_provider_auth_service(settings)
 
     cookie_hash = request.cookies.get("oauth_state")
     if cookie_hash:
@@ -234,6 +233,8 @@ async def entra_callback(
             samesite="lax",
             secure=settings.is_production,
         )
+
+    provider_auth = _get_provider_auth_service(settings)
 
     try:
         result = await provider_auth.handle_callback(

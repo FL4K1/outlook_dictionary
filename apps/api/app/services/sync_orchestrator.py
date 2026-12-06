@@ -306,6 +306,23 @@ class SyncOrchestrator:
                         error=str(err),
                         retry_after=retry_after_val,
                     )
+                except DeltaCursorExpiredError:
+                    # 410 Resync Workflow
+                    resync_triggered = True
+                    resync_generation += 1
+                    sync_token = None
+                    current_state = MailSyncStateValue.SYNCING
+                    await self.sync_state_repo.update_sync_state_cas(
+                        sync_state_id,
+                        worker_id,
+                        lease_version,
+                        state=MailSyncStateValue.SYNCING,
+                        sync_token=None,
+                        clear_sync_token=True,
+                        resync_generation=resync_generation,
+                    )
+                    # Restart delta sync loop with new resync_generation
+                    continue
                 except ProviderError as err:
                     if err.status_code is not None and err.status_code >= 500:
                         retry_after_val = getattr(err, "retry_after", None) or 5
@@ -329,23 +346,6 @@ class SyncOrchestrator:
                             retry_after=retry_after_val,
                         )
                     raise
-                except DeltaCursorExpiredError:
-                    # 410 Resync Workflow
-                    resync_triggered = True
-                    resync_generation += 1
-                    sync_token = None
-                    current_state = MailSyncStateValue.SYNCING
-                    await self.sync_state_repo.update_sync_state_cas(
-                        sync_state_id,
-                        worker_id,
-                        lease_version,
-                        state=MailSyncStateValue.SYNCING,
-                        sync_token=None,
-                        clear_sync_token=True,
-                        resync_generation=resync_generation,
-                    )
-                    # Restart delta sync loop with new resync_generation
-                    continue
 
                 if page.has_more and page.next_continuation:
                     if (

@@ -66,11 +66,17 @@ class ProviderAuthService:
         self,
         provider_auth: IdentityProviderAuth,
         settings: Settings,
-        encryption_service: EncryptionService,
+        encryption_service: EncryptionService | None = None,
     ) -> None:
         self._provider_auth = provider_auth
         self._settings = settings
         self._encryption = encryption_service
+
+    def _require_encryption(self) -> EncryptionService:
+        """Return configured EncryptionService or fail closed."""
+        if self._encryption is None:
+            raise ProviderAuthError("Encryption service is not configured.")
+        return self._encryption
 
     async def initiate_login(self, db: AsyncSession, request_id: str | None = None) -> str:
         """Initiate Entra ID login flow.
@@ -374,10 +380,9 @@ class ProviderAuthService:
             # Do NOT revoke DeviceSession per EDD AD-PR13-012
             raise ProviderAuthError("Provider credentials have been revoked.")
 
+        encryption = self._require_encryption()
         try:
-            plain_refresh_token = self._encryption.decrypt_string(
-                credential.encrypted_refresh_token
-            )
+            plain_refresh_token = encryption.decrypt_string(credential.encrypted_refresh_token)
         except Exception as exc:
             security_event_emitter.emit(
                 SecurityEvent(
@@ -406,13 +411,13 @@ class ProviderAuthService:
                 await repo.revoke(credential.id, datetime.now(UTC))
             raise ProviderAuthError(f"Provider token refresh failed: {exc}") from exc
 
-        credential.encrypted_access_token = self._encryption.encrypt(new_tokens.access_token)
+        credential.encrypted_access_token = encryption.encrypt(new_tokens.access_token)
         if new_tokens.refresh_token:
-            credential.encrypted_refresh_token = self._encryption.encrypt(new_tokens.refresh_token)
+            credential.encrypted_refresh_token = encryption.encrypt(new_tokens.refresh_token)
         credential.token_expires_at = new_tokens.expires_at
         if new_tokens.scopes:
             credential.scopes = new_tokens.scopes
-        credential.encryption_key_id = self._encryption.key_id
+        credential.encryption_key_id = encryption.key_id
 
         await db.flush()
 
@@ -428,6 +433,7 @@ class ProviderAuthService:
         """Refresh mail account provider credentials using fenced CAS primitives."""
         from mip_providers.identity.base import ProviderCredentialSet
 
+        encryption = self._require_encryption()
         account_repo = MailAccountRepository(db)
 
         # 1. Read current account from DB
@@ -439,8 +445,8 @@ class ProviderAuthService:
         if expected_generation is not None and account.credential_generation > expected_generation:
             cred = await self._get_provider_credential_by_account(db, mail_account_id)
             if cred:
-                decrypted_access = self._encryption.decrypt_string(cred.encrypted_access_token)
-                decrypted_refresh = self._encryption.decrypt_string(cred.encrypted_refresh_token)
+                decrypted_access = encryption.decrypt_string(cred.encrypted_access_token)
+                decrypted_refresh = encryption.decrypt_string(cred.encrypted_refresh_token)
                 return ProviderCredentialSet(
                     access_token=decrypted_access,
                     refresh_token=decrypted_refresh,
@@ -462,10 +468,8 @@ class ProviderAuthService:
             ):
                 cred = await self._get_provider_credential_by_account(db, mail_account_id)
                 if cred:
-                    decrypted_access = self._encryption.decrypt_string(cred.encrypted_access_token)
-                    decrypted_refresh = self._encryption.decrypt_string(
-                        cred.encrypted_refresh_token
-                    )
+                    decrypted_access = encryption.decrypt_string(cred.encrypted_access_token)
+                    decrypted_refresh = encryption.decrypt_string(cred.encrypted_refresh_token)
                     return ProviderCredentialSet(
                         access_token=decrypted_access,
                         refresh_token=decrypted_refresh,
@@ -482,8 +486,8 @@ class ProviderAuthService:
             await db.commit()
             cred = await self._get_provider_credential_by_account(db, mail_account_id)
             if cred:
-                decrypted_access = self._encryption.decrypt_string(cred.encrypted_access_token)
-                decrypted_refresh = self._encryption.decrypt_string(cred.encrypted_refresh_token)
+                decrypted_access = encryption.decrypt_string(cred.encrypted_access_token)
+                decrypted_refresh = encryption.decrypt_string(cred.encrypted_refresh_token)
                 return ProviderCredentialSet(
                     access_token=decrypted_access,
                     refresh_token=decrypted_refresh,
@@ -499,7 +503,7 @@ class ProviderAuthService:
 
         # 3. Decrypt refresh token
         try:
-            plain_refresh_token = self._encryption.decrypt_string(cred.encrypted_refresh_token)
+            plain_refresh_token = encryption.decrypt_string(cred.encrypted_refresh_token)
         except Exception as exc:
             await account_repo.release_refresh_lease(mail_account_id, worker_id, lease_version)
             await db.commit()
@@ -528,9 +532,9 @@ class ProviderAuthService:
             raise ProviderAuthError(f"Provider token refresh failed: {exc}") from exc
 
         # 5. Encrypt new credential material
-        encrypted_access = self._encryption.encrypt(new_tokens.access_token)
+        encrypted_access = encryption.encrypt(new_tokens.access_token)
         encrypted_refresh = (
-            self._encryption.encrypt(new_tokens.refresh_token)
+            encryption.encrypt(new_tokens.refresh_token)
             if new_tokens.refresh_token
             else cred.encrypted_refresh_token
         )
@@ -549,7 +553,7 @@ class ProviderAuthService:
         cred.token_expires_at = new_tokens.expires_at
         if new_tokens.scopes:
             cred.scopes = new_tokens.scopes
-        cred.encryption_key_id = self._encryption.key_id
+        cred.encryption_key_id = encryption.key_id
 
         await db.commit()
         return new_tokens
@@ -661,8 +665,9 @@ class ProviderAuthService:
         if not verification.access_token or not verification.refresh_token:
             return
 
-        encrypted_access = self._encryption.encrypt(verification.access_token)
-        encrypted_refresh = self._encryption.encrypt(verification.refresh_token)
+        encryption = self._require_encryption()
+        encrypted_access = encryption.encrypt(verification.access_token)
+        encrypted_refresh = encryption.encrypt(verification.refresh_token)
 
         credential = IdentityProviderCredential(
             identity_id=identity_id,
@@ -672,7 +677,7 @@ class ProviderAuthService:
             encrypted_refresh_token=encrypted_refresh,
             token_expires_at=verification.token_expires_at or datetime.now(UTC),
             scopes=verification.scopes,
-            encryption_key_id=self._encryption.key_id,
+            encryption_key_id=encryption.key_id,
         )
         db.add(credential)
         await db.flush()

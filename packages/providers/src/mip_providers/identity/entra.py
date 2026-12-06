@@ -34,7 +34,12 @@ class EntraIdentityProviderAuth:
         encryption_service: EncryptionService | None = None,
     ) -> None:
         self._settings = settings or get_settings()
-        self._encryption = encryption_service or EncryptionService()
+        if encryption_service is not None:
+            self._encryption: EncryptionService | None = encryption_service
+        elif self._settings.encryption_dek:
+            self._encryption = EncryptionService(dek=self._settings.encryption_dek)
+        else:
+            self._encryption = None
         self._token_validator = EntraTokenValidator(self._settings)
 
     async def get_authorization_url(

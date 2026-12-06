@@ -11,6 +11,7 @@ import hashlib
 import os
 import secrets
 import uuid
+from urllib.parse import urlsplit
 
 import pytest
 from alembic import command
@@ -73,9 +74,14 @@ async def db_session(pg_engine):
 
 @pytest.fixture
 async def app_fixture(pg_engine):
+    parsed = urlsplit(POSTGRES_TEST_URL)
     settings = get_settings().model_copy(
         update={
-            "database_url": POSTGRES_TEST_URL,
+            "postgres_host": parsed.hostname or "localhost",
+            "postgres_port": parsed.port or 5433,
+            "postgres_user": parsed.username or "mip",
+            "postgres_password": parsed.password or "mip_dev_password",
+            "postgres_db": parsed.path.lstrip("/") or "mail_intelligence",
             "app_env": "testing",
         }
     )
